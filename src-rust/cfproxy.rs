@@ -56,15 +56,19 @@ pub fn normalize_cf_domain(s: &str) -> String {
 pub fn default_cfproxy_domains() -> Vec<String> {
     let mut domains = Vec::new();
     for d in &[
-        "yo1nk.app",
-        "cakeisalie.co.uk",
-        "ebally.co.uk",
-        "kartoshka.co.uk",
-        "havegreatday.co.uk",
-        "lovetrue.co.uk",
-        "nebally.co.uk",
         "notelega.co.uk",
+        "pyatdesyatdva.co.uk",
+        "pclead.co.uk",
+        "noskomnadzor.co.uk",
+        "lovetrue.co.uk",
+        "sorokodin.co.uk",
+        "pyatdesyatodin.co.uk",
         "stopblocking.co.uk",
+        "havegreatday.co.uk",
+        "nebally.co.uk",
+        "ebally.co.uk",
+        "cakeisalie.co.uk",
+        "kartoshka.co.uk",
     ] {
         domains.push(d.to_string());
     }
@@ -435,9 +439,8 @@ pub async fn resolve_doh(domain: &str) -> Option<String> {
     }
 
     let endpoints = [
-        "https://dns.google/dns-query",
-        "https://dns.quad9.net/dns-query",
-        "https://dns.adguard-dns.com/dns-query",
+        "https://dns.google/resolve",
+        "https://dns.adguard-dns.com/resolve",
         "https://cloudflare-dns.com/dns-query",
     ];
 
@@ -560,23 +563,50 @@ pub async fn cf_connect_domain(
     }
 
     let host_timeout = new_timed_attempt_timeout(phase_timeout, phase_timeout);
-    match ws_connect_once(domain, domain, path, host_timeout).await {
-        Ok(ws) => return (Some(ws), String::new(), None),
+
+    // 1. Сначала берём чистый IPv4 через DoH (100-200 мс, без ожидания отравленного системного DNS).
+    if let Some(resolved_ip) = resolve_doh(domain).await.filter(|ip| !ip.is_empty()) {
+        ldebug!(" CF DNS {} -> {}", domain, resolved_ip);
+        // Сначала целый TLS ClientHello (быстро и совместимо с 188.114.96.x),
+        // при сбросе/таймауте пробуем нарезку HelloSplit (для 172.67.x под SNI-DPI).
+        match crate::ws::ws_connect_once_mode(&resolved_ip, domain, path, host_timeout, false).await {
+            Ok(ws) => return (Some(ws), resolved_ip, None),
+            Err(first_err) => {
+                if is_http_status_error(&first_err, 429) {
+                    return (None, resolved_ip, Some(first_err));
+                }
+                if !matches!(first_err, WsError::Handshake(_)) {
+                    let split_timeout = new_timed_attempt_timeout(phase_timeout, phase_timeout);
+                    if let Ok(ws) = crate::ws::ws_connect_once_mode(
+                        &resolved_ip,
+                        domain,
+                        path,
+                        split_timeout,
+                        true,
+                    )
+                    .await
+                    {
+                        return (Some(ws), resolved_ip, None);
+                    }
+                }
+                return (None, resolved_ip, Some(first_err));
+            }
+        }
+    }
+
+    // 2. Если DoH недоступен — прямой dial по имени хоста (целый ClientHello -> при сбросе split).
+    match crate::ws::ws_connect_once_mode(domain, domain, path, host_timeout, false).await {
+        Ok(ws) => (Some(ws), String::new(), None),
         Err(host_err) => {
-            if is_http_status_error(&host_err, 429) {
-                return (None, String::new(), Some(host_err));
+            if !is_http_status_error(&host_err, 429) && !matches!(host_err, WsError::Handshake(_)) {
+                let split_timeout = new_timed_attempt_timeout(phase_timeout, phase_timeout);
+                if let Ok(ws) =
+                    crate::ws::ws_connect_once_mode(domain, domain, path, split_timeout, true).await
+                {
+                    return (Some(ws), String::new(), None);
+                }
             }
-            let resolved_ip = resolve_doh(domain).await.unwrap_or_default();
-            if resolved_ip.is_empty() {
-                ldebug!(" CF DNS {} -> no result", domain);
-                return (None, String::new(), Some(host_err));
-            }
-            ldebug!(" CF DNS {} -> {}", domain, resolved_ip);
-            let ip_timeout = new_timed_attempt_timeout(phase_timeout, phase_timeout);
-            match ws_connect_once(&resolved_ip, domain, path, ip_timeout).await {
-                Ok(ws) => (Some(ws), resolved_ip, None),
-                Err(e) => (None, resolved_ip, Some(e)),
-            }
+            (None, String::new(), Some(host_err))
         }
     }
 }

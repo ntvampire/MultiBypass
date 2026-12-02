@@ -132,18 +132,22 @@ object ByeDpiController {
 
     private suspend fun stopLocked() {
         try {
+            val activeJob = proxyJob
             ByeDpiProxy.jniStopProxy()
-            proxyJob?.cancel()
-            val cleanExit = withTimeoutOrNull(600L) {
-                proxyJob?.join()
+            activeJob?.cancel()
+            val cleanExit = withTimeoutOrNull(1800L) {
+                activeJob?.join()
                 true
             }
             if (cleanExit == null) {
-                Log.w(TAG, "Proxy job did not terminate cleanly within 600ms, forcing native close")
+                Log.w(TAG, "Proxy job did not terminate cleanly within 1800ms, forcing socket close")
                 try {
                     ByeDpiProxy.jniForceClose()
                 } catch (fe: Exception) {
                     Log.e(TAG, "jniForceClose error", fe)
+                }
+                withTimeoutOrNull(1200L) {
+                    activeJob?.join()
                 }
             }
             proxyJob = null

@@ -128,8 +128,9 @@ type WsTlsStream = TlsStream<HelloSplitStream<TcpStream>>;
 
 /// Разрезает первый исходящий TLS ClientHello на 2 отдельные TLS-записи (`0x16`)
 /// после 1-го байта имени SNI (аналог `hellosplit.go` в режиме Record) для обхода ТСПУ.
-struct HelloSplitStream<S> {
+pub struct HelloSplitStream<S> {
     inner: S,
+    passthrough: bool,
     checked_hello: bool,
     first_write_done: bool,
     split_buf: Vec<u8>,
@@ -139,11 +140,12 @@ struct HelloSplitStream<S> {
 }
 
 impl<S> HelloSplitStream<S> {
-    fn new(inner: S) -> Self {
+    fn new(inner: S, enable_split: bool) -> Self {
         Self {
             inner,
-            checked_hello: false,
-            first_write_done: false,
+            passthrough: !enable_split,
+            checked_hello: !enable_split,
+            first_write_done: !enable_split,
             split_buf: Vec::new(),
             split_offset: 0,
             split_boundary: 0,
@@ -245,6 +247,9 @@ impl<S: AsyncWrite + Unpin> AsyncWrite for HelloSplitStream<S> {
         buf: &[u8],
     ) -> Poll<std::io::Result<usize>> {
         let this = self.get_mut();
+        if this.passthrough || this.first_write_done {
+            return Pin::new(&mut this.inner).poll_write(cx, buf);
+        }
         if !this.checked_hello {
             this.checked_hello = true;
             if let Some((out, boundary)) = split_client_hello_records(buf) {
@@ -660,6 +665,16 @@ pub async fn ws_connect_once(
     path: &str,
     timeout: Duration,
 ) -> Result<RawWebSocket, WsError> {
+    ws_connect_once_mode(dial_addr, domain, path, timeout, false).await
+}
+
+pub async fn ws_connect_once_mode(
+    dial_addr: &str,
+    domain: &str,
+    path: &str,
+    timeout: Duration,
+    split_hello: bool,
+) -> Result<RawWebSocket, WsError> {
     if dial_addr.is_empty() {
         return Err(WsError::Other("empty dial address".to_string()));
     }
@@ -675,7 +690,7 @@ pub async fn ws_connect_once(
     set_sock_opts(&raw_conn);
 
     let connector = TlsConnector::from(TLS_CONFIG.clone());
-    let split_conn = HelloSplitStream::new(raw_conn);
+    let split_conn = HelloSplitStream::new(raw_conn, split_hello);
 
     let handshake_timeout = ws_handshake_timeout(timeout);
     let tls_conn =

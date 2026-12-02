@@ -972,16 +972,17 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
     }
 
     let fail_until = DC_FAIL_UNTIL.read().get(&dc_key).copied().unwrap_or(0.0);
-    let ws_timeout = if now < fail_until {
+    let skip_direct_to_cf = now < fail_until && CFPROXY_ENABLED.load(Ordering::Relaxed);
+    let ws_timeout = if CFPROXY_ENABLED.load(Ordering::Relaxed) {
+        1.5
+    } else if now < fail_until {
         WS_FAIL_TIMEOUT
-    } else if CFPROXY_ENABLED.load(Ordering::Relaxed) {
-        2.5
     } else {
         8.0
     };
 
     let domains = ws_domains(dc, is_media);
-    let direct_domains = if now < fail_until && domains.len() > 1 {
+    let direct_domains = if CFPROXY_ENABLED.load(Ordering::Relaxed) && domains.len() > 1 {
         domains[..1].to_vec()
     } else {
         domains.clone()
@@ -989,6 +990,8 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
     let (mut ws_opt, ws_failed_redirect, all_redirects) =
         if let Some(w) = pool.get(dc, is_media, target.clone(), domains.clone()).await {
             (Some(w), false, false)
+        } else if skip_direct_to_cf {
+            (None, false, false)
         } else {
             connect_direct_ws(&target, &direct_domains, ws_timeout).await
         };

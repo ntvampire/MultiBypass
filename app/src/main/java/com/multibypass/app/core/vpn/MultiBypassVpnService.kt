@@ -320,7 +320,10 @@ class MultiBypassVpnService : VpnService() {
             try {
                 Log.i(TAG, "Migrating VPN components to new active network: $network")
                 com.multibypass.app.core.smarthosts.SmartHostsDnsRelay.refreshUpstreamDns(applicationContext)
-                com.multibypass.app.core.vpn.Socks5Dispatcher.resetActiveConnections()
+                val isAutoTesting = com.multibypass.app.core.byedpi.StrategyTester.getInstance(applicationContext).isTesting.value
+                if (!isAutoTesting) {
+                    com.multibypass.app.core.vpn.Socks5Dispatcher.resetActiveConnections()
+                }
                 com.multibypass.app.core.watchdog.ServiceWatchdog.triggerCheck(500)
             } catch (e: Exception) {
                 Log.w(TAG, "Error during network handover migration: ${e.message}")

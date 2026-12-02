@@ -50,6 +50,16 @@ JNIEXPORT jint JNICALL
 Java_io_github_romanvht_byedpi_core_ByeDpiProxy_jniStartProxy(JNIEnv *env, __attribute__((unused)) jobject thiz, jobjectArray args) {
     pthread_mutex_lock(&g_proxy_lock);
     if (g_proxy_running) {
+        struct timespec wait_ts;
+        clock_gettime(CLOCK_REALTIME, &wait_ts);
+        wait_ts.tv_sec += 1;
+        while (g_proxy_running) {
+            if (pthread_cond_timedwait(&g_proxy_cond, &g_proxy_lock, &wait_ts) != 0) {
+                break;
+            }
+        }
+    }
+    if (g_proxy_running) {
         LOG(LOG_S, "proxy already running");
         pthread_mutex_unlock(&g_proxy_lock);
         return -1;
@@ -182,11 +192,10 @@ Java_io_github_romanvht_byedpi_core_ByeDpiProxy_jniForceClose(__attribute__((unu
         g_active_pool->brk = 1;
     }
     if (server_fd > 0) {
+        shutdown(server_fd, SHUT_RDWR);
         close(server_fd);
         server_fd = -1;
     }
-    g_proxy_running = 0;
-    pthread_cond_broadcast(&g_proxy_cond);
     pthread_mutex_unlock(&g_proxy_lock);
 
     return 0;

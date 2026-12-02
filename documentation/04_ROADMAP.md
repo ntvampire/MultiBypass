@@ -41,6 +41,15 @@
 | ✅ Выполнено | **Фикс выбора физического DNS и не-VPN сети** | `SmartHostsDnsRelay.getUpstreamDnsIp()` и `MultiBypassVpnService` строго исключают `TRANSPORT_VPN` и `10.10.10.53` при выборе upstream-сети и DNS. |
 | ✅ Выполнено | **Безфейковые стратегии ByeDPI и миграция v16** | Дефолты обновлены на `-r1+s -d1+s -Z` и `-r1+s -s1+s -Z`, расширены мобильные домены `CORE_ANTIDPI_ROOT_DOMAINS` / `seeds_antidpi.txt`, добавлена автомиграция `CURRENT_DOMAINS_VERSION = 16`. |
 
+---
+
+## 4.5. Релиз `v4.1.2` — Хотфикс DoH/TLS Telegram Proxy и устранение нативного краша в автоподборе
+
+| Статус | Задача | Описание |
+| :--- | :--- | :--- |
+| ✅ Выполнено | **Исправление DoH `/resolve` и `WHOLE -> HelloSplit` TLS в Rust** | Исправлены URL DoH (`dns.google/resolve`, `dns.adguard-dns.com/resolve`), обновлён приоритетный пул живых CF-доменов (`notelega.co.uk`, `pclead.co.uk` и др.), включён режим «сначала целый `ClientHello` (для `188.114.*`), затем `HelloSplit` fallback», ускорен прямой DC fail-fast (`1.5s`). |
+| ✅ Выполнено | **Синхронизация JNI `jniStartProxy` / `jniForceClose` и `CarMode`** | В `native-lib.c` и `ByeDpiController.kt` устранён race-condition между остановкой и запуском `ciadpi` при 50 перезапусках, добавлен `android:configChanges` для `uiMode`/Bluetooth, сохранение прогресса каждые 5 стратегий и таймаут `16s` в `PresetStrategies.kt`. |
+
 ### Архитектурные инварианты (не нарушать)
 - Не пропускать российские сервисы, банки, `4pda.*`, `apis.google.com` и `suggestqueries.google.com` через SNI-релеи или десинхронизацию.
 - Не добавлять `com.google.android.gms` в автовыборку приложений и держать `routeAllApps = false` по умолчанию.

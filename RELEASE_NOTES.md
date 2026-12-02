@@ -1,5 +1,20 @@
 # MultiBypass — Актуальный стабильный релиз
 
+## MultiBypass v4.1.2
+*Критический фикс DoH/TLS для Telegram Proxy (`dns.google/resolve`, WHOLE-first TLS для Cloudflare `188.114.*`), устранение C/JNI гонки потоков в автоподборе и защита от пересоздания UI при Bluetooth Car Mode*
+
+### 🔒 Исправления Telegram WS Proxy (`libtgwsproxy.so`):
+- **Исправлены URL JSON DoH-резолверов (`src-rust/cfproxy.rs`)**: `dns.google/dns-query` и `dns.adguard-dns.com/dns-query` заменены на корректные `/resolve` (ранее возвращали `HTTP 400`), убран проблемный Quad9 `505`, а мёртвые домены из начала пула (`yo1nk.app`, `cakeisalie.co.uk`) заменены на проверенные живые узлы (`notelega.co.uk`, `pyatdesyatdva.co.uk`, `pclead.co.uk`, `noskomnadzor.co.uk` и др.).
+- **Адаптивный TLS ClientHello (`src-rust/ws.rs`, `cfproxy.rs`)**: по умолчанию сначала отправляется целый `ClientHello` (требуется для подсетей Cloudflare `188.114.96.x`), а при сбросе/таймауте автоматически выполняется повтор с разрезкой на две TLS-записи (`HelloSplitStream`).
+- **Мгновенный переход к CF при недоступном DC (`src-rust/proxy.rs`)**: прямой DC пробуется не более `1.5 с`, после первой неудачи последующие DC сразу уходят в параллельный пул Cloudflare без задержки.
+
+### 🛠 Исправления стабильности автоподбора и ByeDPI:
+- **Устранён нативный краш гонки потоков C/JNI**: `ByeDpiController.stopLocked()` и `native-lib.c` (`jniStartProxy` / `jniForceClose`) синхронизированы через `g_proxy_cond` без преждевременного обнуления `g_proxy_running`, что исключает `use-after-free` при 50 перезапусках автоподбора.
+- **Защита от Bluetooth / Car Mode (`AndroidManifest.xml`, `MultiBypassVpnService.kt`)**: для `MainActivity` добавлен `android:configChanges` (`uiMode`, `navigation`, `keyboard`, `screenLayout` и др.), а `NetworkCallback` не сбрасывает активные сокеты во время идущего автоподбора.
+- **Ускорение и автосохранение подбора (`PresetStrategies.kt`)**: таймауты шага снижены с `25 с` до `16 с` (`callTimeout = 4.5–5 с`), а промежуточные результаты сохраняются каждые 5 стратегий.
+
+---
+
 ## MultiBypass v4.1.1
 *Фикс Telegram WS Proxy на мобильных сетях (`TLS Record Split` + DoH без перехвата DNS), исправление DNS-петли VPN и безфейковые стратегии ByeByeDPI (`-r1+s -d1+s -Z`)*
 

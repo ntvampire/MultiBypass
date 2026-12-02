@@ -189,9 +189,9 @@ class StrategyTester private constructor(private val context: Context) {
         OkHttpClient.Builder()
             .proxy(Proxy(Proxy.Type.SOCKS, InetSocketAddress("127.0.0.1", TEST_PORT)))
             .dns(robustDns)
-            .connectTimeout(5, TimeUnit.SECONDS)
-            .readTimeout(5, TimeUnit.SECONDS)
-            .callTimeout(7, TimeUnit.SECONDS)
+            .connectTimeout(3500, TimeUnit.MILLISECONDS)
+            .readTimeout(3500, TimeUnit.MILLISECONDS)
+            .callTimeout(5000, TimeUnit.MILLISECONDS)
             .retryOnConnectionFailure(false)
             .build()
     }
@@ -251,7 +251,9 @@ class StrategyTester private constructor(private val context: Context) {
                     .setPriority(NotificationCompat.PRIORITY_LOW)
                     .setOngoing(true)
                     .build()
-                notificationManager.notify(NOTIF_ID_TESTING, notif)
+                try {
+                    notificationManager.notify(NOTIF_ID_TESTING, notif)
+                } catch (_: SecurityException) {}
             }
 
             val wasVpnConnected = MultiBypassVpnService.vpnStatus.value == VpnStatus.CONNECTED
@@ -269,7 +271,7 @@ class StrategyTester private constructor(private val context: Context) {
 
                     updateProgressNotification(index + 1, strategies.size, bestResult?.latencyMs)
 
-                    val result = withTimeoutOrNull(25000L) {
+                    val result = withTimeoutOrNull(16000L) {
                         testSingleStrategy(strategy, targets)
                     } ?: StrategyTestResult(
                         strategy = strategy,
@@ -287,6 +289,9 @@ class StrategyTester private constructor(private val context: Context) {
                             .thenBy { it.latencyMs }
                     )
                     _testResults.value = sorted
+                    if ((index + 1) % 5 == 0) {
+                        repository.saveStrategyTestResults(sorted)
+                    }
 
                     if (result.isWorking && (bestResult == null || result.latencyMs < bestResult.latencyMs)) {
                         bestResult = result
