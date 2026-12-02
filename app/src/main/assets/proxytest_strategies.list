@@ -1,52 +1,52 @@
 # MultiBypass - Пресеты десинхронизации TCP (ByeByeDPI)
 # Проверенные стратегии обхода ТСПУ для YouTube, Discord и веб-сервисов
--s1 -f-1 -t5 -a1
--s2 -a1
--s3 -a1
--s1+s -a1
--s2+s -a1
--s3+s -a1
--s1 -s1+s -a1
--s1 -s2+s -a1
--s1 -r1+s -a1
--s1 -r2+s -a1
--s2 -r3+s -a1
--r1+s -a1
--r2+s -a1
--s1 -q1 -a1
--s2 -q1 -a1
--o1 -q1 -a1
--o1 -s4 -s6 -a1
--q1 -r25+s -a1
--s1+s -f-1 -t5 -a1
--f-1 -t5 -s1+s -a1
--s1 -f-1 -r1+s -t5 -a1
--f-1 -t5 -r1+s -a1
--s1 -f-1 -t8 -a1
--s1 -f-1 -t4 -a1
--s1 -f-1 -t3 -a1
--s1 -t5 -f-1 -s1+s -a1
--s1 -d1+s -a1
--s1 -d2+s -a1
--s1 -d3+s -a1
--s1 -d1+s -r1+s -a1
--s1 -d2+s -r3+s -a1
--s1 -d3+s -a1 -At -r1+s -a1
--o1 -a1 -At,r,s -s1 -a1
--o1 -a1 -At,r,s -d1 -a1
--d1 -s1+s -r1+s -a1
--d1 -s1+s -r1+s -f-1 -t8 -a1
--d1 -s3+s -a1
--d1+s -o2 -s5 -r5 -a1
--o1+s -d3+s -a1
--o1 -f-1 -r-5+se -a1
--f-1 -r1+s -t5 -a1
--f-1 -t4 -s1+s -a1
--f-1 -t6 -s1+s -a1
---fake -1 --ttl 8 --split 1+s --disorder 3+s -a1
--s5+s -s35+s -m4 -a1
--f-1+sm -t7 -m2 -a1
--d6+s -q4+hm -o2 -a1
--r8 -o2 -s7 -q4+s -a1
--o3 -d7 -a1
--d7 -s2 -a1
+-r1+s -d1+s -Z
+-r1+s -s1+s -Z
+-r1+s -o1+s -Z
+-r2+s -d1+s -Z
+-r1+s -d2+s -Z
+-o1+s -r1+s -Z
+-s1+s -r1+s -Z
+-d1+s -r1+s -Z
+-r1+s -q1+s -Z
+-q1+s -r1+s -Z
+-r1+s -Z
+-r2+s -Z
+-r3+s -Z
+-d1+s -Z
+-d2+s -Z
+-o1+s -Z
+-s1+s -s3+s -Z
+-s1 -r1+s -Z
+-s1 -d1+s -Z
+-s1 -o1+s -Z
+-s2 -r1+s -Z
+-s2 -r3+s -Z
+-r1+s -d1+s
+-r1+s -s1+s
+-r1+s -o1+s
+-d1+s -s1+s -Z
+-o1+s -d1+s -Z
+-o1 -s4 -s6 -Z
+-q1 -r25+s -Z
+-s1+s -m1
+-r1+s -m1 -Z
+-d1+s -m1 -Z
+-s1 -s1+s
+-s1 -s2+s
+-s2+s
+-s1+s
+-d1+s -d3+s -Z
+-o1 -d1+s -Z
+-s1 -q1
+-s2 -q1
+-o1 -q1
+-o1 -At,r,s -r1+s -Z
+-o1 -At,r,s -d1+s -Z
+-s5+s -s35+s -m4
+-d6+s -q4+hm -o2
+-r8 -o2 -s7 -q4+s
+-o3 -d7
+-d7 -s2
+-s1 -f-1 -t8 -Z
+-s1+s -f-1 -t8 -Z

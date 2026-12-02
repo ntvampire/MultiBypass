@@ -24,7 +24,7 @@ class SettingsRepository(private val context: Context) {
         private const val KEY_ROUTED_APPS = "key_routed_apps"
         private const val KEY_ROUTE_ALL_APPS = "key_route_all_apps"
         private const val KEY_DOMAINS_VERSION = "key_domains_version"
-        private const val CURRENT_DOMAINS_VERSION = 15
+        private const val CURRENT_DOMAINS_VERSION = 16
         private const val KEY_LAST_STRATEGY_RESULTS = "key_last_strategy_results"
         private const val KEY_LAST_STRATEGY_TIMESTAMP = "key_last_strategy_timestamp"
 
@@ -79,6 +79,7 @@ class SettingsRepository(private val context: Context) {
             val mergedAntiDpiDomains = (defaultAntiDpi.domains + currentAntiDpi.domains).distinct()
             val isLegacyOrBroken = currentAntiDpi.strategy == "-f -1 -e 1 -q 1" ||
                 currentAntiDpi.strategy == "-o1 -r-5+se -a1" ||
+                currentAntiDpi.strategy == "-s1 -f-1 -t5 -a1" ||
                 currentAntiDpi.strategy.isBlank() ||
                 currentAntiDpi.strategy.contains("{sni}") ||
                 currentAntiDpi.strategy.startsWith("--tlsrec 1+s --disorder 1") ||
@@ -89,6 +90,14 @@ class SettingsRepository(private val context: Context) {
             } else {
                 currentAntiDpi.strategy
             }
+            val rawInstagramStrategy = if (
+                currentAntiDpi.instagramStrategy.isBlank() ||
+                currentAntiDpi.instagramStrategy == "-s2 -a1"
+            ) {
+                defaultAntiDpi.instagramStrategy
+            } else {
+                currentAntiDpi.instagramStrategy
+            }
             // Strip any legacy QUIC flags from saved strategy
             val cleanedStrategy = rawStrategy
                 .replace("--block-quic", "")
@@ -98,7 +107,8 @@ class SettingsRepository(private val context: Context) {
 
             val newAntiDpi = currentAntiDpi.copy(
                 domains = mergedAntiDpiDomains,
-                strategy = cleanedStrategy
+                strategy = cleanedStrategy,
+                instagramStrategy = rawInstagramStrategy
             )
             updateAntiDpiConfig(newAntiDpi)
 
@@ -243,9 +253,10 @@ class SettingsRepository(private val context: Context) {
         val json = prefs.getString(KEY_ANTIDPI_CONFIG, null) ?: return AntiDpiGroupConfig()
         return try {
             val parsed = gson.fromJson(json, AntiDpiGroupConfig::class.java) ?: AntiDpiGroupConfig()
+            val defaultCfg = AntiDpiGroupConfig()
             parsed.copy(
-                strategy = if (parsed.strategy.isBlank()) "-s1 -f-1 -t5 -a1" else parsed.strategy,
-                instagramStrategy = if (parsed.instagramStrategy.isNullOrBlank()) "-s2 -a1" else parsed.instagramStrategy
+                strategy = if (parsed.strategy.isBlank()) defaultCfg.strategy else parsed.strategy,
+                instagramStrategy = if (parsed.instagramStrategy.isNullOrBlank()) defaultCfg.instagramStrategy else parsed.instagramStrategy
             )
         } catch (_: Exception) {
             AntiDpiGroupConfig()

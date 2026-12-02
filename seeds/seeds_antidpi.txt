@@ -4,6 +4,7 @@
 
 # 1. YouTube & Google Video CDN (мобильный стриминг, Shorts, превью, манифесты)
 googlevideo.com
+redirector.googlevideo.com
 youtube.com
 youtu.be
 ytimg.com
@@ -12,14 +13,16 @@ ggpht.com
 yt3.ggpht.com
 yt4.ggpht.com
 googleusercontent.com
+gstatic.com
 gvt1.com
 gvt2.com
 youtubei.googleapis.com
+youtubeembeddedplayer.googleapis.com
+play.googleapis.com
 jnn-pa.googleapis.com
 manifest.googlevideo.com
 wide-youtube.l.google.com
 video.google.com
-redirector.googlevideo.com
 
 # 2. Discord Mobile (голосовые шлюзы, WebRTC, медиа и аватары)
 discord.com
@@ -40,9 +43,14 @@ cdninstagram.com
 i.instagram.com
 graph.instagram.com
 gateway.instagram.com
+edge-chat.instagram.com
+lookaside.instagram.com
 threads.net
 facebook.com
 fbcdn.net
+mqtt-mini.facebook.com
+star.c10r.facebook.com
+gateway.facebook.com
 meta.com
 
 # 4. X / Twitter Mobile

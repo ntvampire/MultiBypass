@@ -8,10 +8,12 @@ use rustls::{ClientConfig, RootCertStore};
 use rustls_pki_types::ServerName;
 use std::collections::HashMap;
 use std::net::IpAddr;
+use std::pin::Pin;
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::task::{Context, Poll};
 use std::time::Duration;
-use tokio::io::{AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWrite, AsyncWriteExt, BufReader, ReadBuf};
 use tokio::net::TcpStream;
 use tokio_rustls::client::TlsStream;
 use tokio_rustls::TlsConnector;
@@ -122,9 +124,181 @@ impl From<std::io::Error> for WsError {
 // RawWebSocket
 // ---------------------------------------------------------------------------
 
+type WsTlsStream = TlsStream<HelloSplitStream<TcpStream>>;
+
+/// Разрезает первый исходящий TLS ClientHello на 2 отдельные TLS-записи (`0x16`)
+/// после 1-го байта имени SNI (аналог `hellosplit.go` в режиме Record) для обхода ТСПУ.
+struct HelloSplitStream<S> {
+    inner: S,
+    checked_hello: bool,
+    first_write_done: bool,
+    split_buf: Vec<u8>,
+    split_offset: usize,
+    split_boundary: usize,
+    orig_len: usize,
+}
+
+impl<S> HelloSplitStream<S> {
+    fn new(inner: S) -> Self {
+        Self {
+            inner,
+            checked_hello: false,
+            first_write_done: false,
+            split_buf: Vec::new(),
+            split_offset: 0,
+            split_boundary: 0,
+            orig_len: 0,
+        }
+    }
+}
+
+fn find_tls_sni_name_offset(p: &[u8]) -> Option<usize> {
+    const RECORD_HDR: usize = 5;
+    if p.len() < RECORD_HDR + 39 || p[0] != 0x16 || p[1] != 0x03 || p[5] != 0x01 {
+        return None;
+    }
+    let sid_len = *p.get(RECORD_HDR + 38)? as usize;
+    let mut pos = RECORD_HDR + 39 + sid_len;
+    if pos + 2 > p.len() {
+        return None;
+    }
+    let cs_len = BigEndian::read_u16(&p[pos..pos + 2]) as usize;
+    pos += 2 + cs_len;
+    if pos + 1 > p.len() {
+        return None;
+    }
+    let comp_len = *p.get(pos)? as usize;
+    pos += 1 + comp_len;
+    if pos + 2 > p.len() {
+        return None;
+    }
+    let ext_len = BigEndian::read_u16(&p[pos..pos + 2]) as usize;
+    pos += 2;
+    let ext_end = std::cmp::min(pos + ext_len, p.len());
+    while pos + 4 <= ext_end {
+        let ext_type = BigEndian::read_u16(&p[pos..pos + 2]);
+        let item_len = BigEndian::read_u16(&p[pos + 2..pos + 4]) as usize;
+        pos += 4;
+        if pos + item_len > ext_end {
+            return None;
+        }
+        if ext_type == 0x0000 {
+            if item_len < 5 {
+                return None;
+            }
+            let name_len = BigEndian::read_u16(&p[pos + 3..pos + 5]) as usize;
+            if 5 + name_len > item_len || name_len < 2 {
+                return None;
+            }
+            return Some(pos + 5);
+        }
+        pos += item_len;
+    }
+    None
+}
+
+fn split_client_hello_records(p: &[u8]) -> Option<(Vec<u8>, usize)> {
+    const RECORD_HDR: usize = 5;
+    if p.len() < RECORD_HDR + 2 || p[0] != 0x16 || p[1] != 0x03 || p[5] != 0x01 {
+        return None;
+    }
+    let rec_len = BigEndian::read_u16(&p[3..5]) as usize;
+    if RECORD_HDR + rec_len != p.len() {
+        return None;
+    }
+    let cut = find_tls_sni_name_offset(p)
+        .map(|s| s + 1)
+        .filter(|&c| c > RECORD_HDR && c < p.len())
+        .unwrap_or(RECORD_HDR + 1);
+    let first_payload = &p[RECORD_HDR..cut];
+    let second_payload = &p[cut..];
+    if first_payload.is_empty() || second_payload.is_empty() {
+        return None;
+    }
+
+    let mut out = Vec::with_capacity(p.len() + RECORD_HDR);
+    out.extend_from_slice(&p[..3]);
+    out.extend_from_slice(&(first_payload.len() as u16).to_be_bytes());
+    out.extend_from_slice(first_payload);
+    let boundary = out.len();
+
+    out.extend_from_slice(&p[..3]);
+    out.extend_from_slice(&(second_payload.len() as u16).to_be_bytes());
+    out.extend_from_slice(second_payload);
+    Some((out, boundary))
+}
+
+impl<S: AsyncRead + Unpin> AsyncRead for HelloSplitStream<S> {
+    fn poll_read(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &mut ReadBuf<'_>,
+    ) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_read(cx, buf)
+    }
+}
+
+impl<S: AsyncWrite + Unpin> AsyncWrite for HelloSplitStream<S> {
+    fn poll_write(
+        self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+        buf: &[u8],
+    ) -> Poll<std::io::Result<usize>> {
+        let this = self.get_mut();
+        if !this.checked_hello {
+            this.checked_hello = true;
+            if let Some((out, boundary)) = split_client_hello_records(buf) {
+                this.split_buf = out;
+                this.split_boundary = boundary;
+                this.orig_len = buf.len();
+            } else {
+                this.first_write_done = true;
+            }
+        }
+
+        if this.first_write_done {
+            return Pin::new(&mut this.inner).poll_write(cx, buf);
+        }
+
+        while this.split_offset < this.split_buf.len() {
+            let off = this.split_offset;
+            let end = if off < this.split_boundary {
+                this.split_boundary
+            } else {
+                this.split_buf.len()
+            };
+            match Pin::new(&mut this.inner).poll_write(cx, &this.split_buf[off..end]) {
+                Poll::Pending => return Poll::Pending,
+                Poll::Ready(Err(e)) => return Poll::Ready(Err(e)),
+                Poll::Ready(Ok(0)) => {
+                    return Poll::Ready(Err(std::io::Error::new(
+                        std::io::ErrorKind::WriteZero,
+                        "write zero during hello split",
+                    )))
+                }
+                Poll::Ready(Ok(n)) => {
+                    this.split_offset += n;
+                }
+            }
+        }
+
+        this.first_write_done = true;
+        this.split_buf = Vec::new();
+        Poll::Ready(Ok(this.orig_len))
+    }
+
+    fn poll_flush(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_flush(cx)
+    }
+
+    fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
+        Pin::new(&mut self.inner).poll_shutdown(cx)
+    }
+}
+
 pub struct RawWebSocket {
-    reader: tokio::sync::Mutex<BufReader<tokio::io::ReadHalf<TlsStream<TcpStream>>>>,
-    writer: tokio::sync::Mutex<tokio::io::WriteHalf<TlsStream<TcpStream>>>,
+    reader: tokio::sync::Mutex<BufReader<tokio::io::ReadHalf<WsTlsStream>>>,
+    writer: tokio::sync::Mutex<tokio::io::WriteHalf<WsTlsStream>>,
     pub closed: AtomicBool,
 }
 
@@ -332,7 +506,7 @@ impl RawWebSocket {
 // Чтение одного фрейма из уже захваченного reader (без повторного lock).
 // Используется recv_with_timeout, чтобы держать lock на всё время чтения фрейма.
 async fn read_frame_locked(
-    reader: &mut BufReader<tokio::io::ReadHalf<TlsStream<TcpStream>>>,
+    reader: &mut BufReader<tokio::io::ReadHalf<WsTlsStream>>,
 ) -> Result<(u8, Vec<u8>), WsError> {
     let mut hdr = [0u8; 2];
     reader.read_exact(&mut hdr).await?;
@@ -501,13 +675,16 @@ pub async fn ws_connect_once(
     set_sock_opts(&raw_conn);
 
     let connector = TlsConnector::from(TLS_CONFIG.clone());
+    let split_conn = HelloSplitStream::new(raw_conn);
 
     let handshake_timeout = ws_handshake_timeout(timeout);
     let tls_conn =
-        match tokio::time::timeout(handshake_timeout, connector.connect(sni, raw_conn)).await {
+        match tokio::time::timeout(handshake_timeout, connector.connect(sni, split_conn)).await {
             Ok(Ok(c)) => c,
             Ok(Err(e)) => {
-                if e.kind() != std::io::ErrorKind::ConnectionReset {
+                if e.kind() == std::io::ErrorKind::ConnectionReset {
+                    ldebug!(" ws tls reset {} via {}", domain, dial_addr);
+                } else {
                     ldebug!(" ws tls fail {} via {}: {}", domain, dial_addr, e);
                 }
                 return Err(WsError::Io(e));
@@ -692,5 +869,52 @@ mod tests {
         assert!(server_name("").is_err());
         assert!(server_name("   ").is_err());
         assert!(server_name("invalid host name").is_err());
+    }
+
+    #[test]
+    fn split_client_hello_records_splits_at_sni_without_losing_bytes() {
+        let sni = b"kws2.web.telegram.org";
+        let sni_item_len = 5 + sni.len();
+        let ext_list_len = 4 + sni_item_len;
+
+        let mut body = Vec::new();
+        body.extend_from_slice(&[0x03, 0x03]); // client_version
+        body.extend_from_slice(&[0x11u8; 32]); // random
+        body.push(0x00); // session_id len
+        body.extend_from_slice(&2u16.to_be_bytes());
+        body.extend_from_slice(&[0x13, 0x01]); // TLS_AES_128_GCM_SHA256
+        body.push(0x01); // comp len
+        body.push(0x00); // null comp
+        body.extend_from_slice(&(ext_list_len as u16).to_be_bytes());
+        body.extend_from_slice(&0x0000u16.to_be_bytes()); // SNI ext
+        body.extend_from_slice(&(sni_item_len as u16).to_be_bytes());
+        body.extend_from_slice(&((sni_item_len - 2) as u16).to_be_bytes());
+        body.push(0x00); // host_name type
+        body.extend_from_slice(&(sni.len() as u16).to_be_bytes());
+        body.extend_from_slice(sni);
+
+        let handshake_len = body.len() as u32;
+        let mut record = vec![0x16, 0x03, 0x01];
+        let rec_len = (4 + body.len()) as u16;
+        record.extend_from_slice(&rec_len.to_be_bytes());
+        record.push(0x01); // ClientHello
+        record.extend_from_slice(&handshake_len.to_be_bytes()[1..]);
+        record.extend_from_slice(&body);
+
+        let (split_out, boundary) = split_client_hello_records(&record).expect("should split");
+        assert_eq!(split_out.len(), record.len() + 5);
+        assert_eq!(&split_out[..3], &[0x16, 0x03, 0x01]);
+        assert_eq!(&split_out[boundary..boundary + 3], &[0x16, 0x03, 0x01]);
+
+        let len1 = BigEndian::read_u16(&split_out[3..5]) as usize;
+        let len2 = BigEndian::read_u16(&split_out[boundary + 3..boundary + 5]) as usize;
+        assert_eq!(5 + len1, boundary);
+        assert_eq!(boundary + 5 + len2, split_out.len());
+        assert_eq!(len1 + len2, rec_len as usize);
+
+        let mut reassembled = Vec::new();
+        reassembled.extend_from_slice(&split_out[5..boundary]);
+        reassembled.extend_from_slice(&split_out[boundary + 5..]);
+        assert_eq!(reassembled, &record[5..]);
     }
 }

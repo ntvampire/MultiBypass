@@ -16,8 +16,8 @@ class CoreLogicTest {
     @Test
     fun testByeDpiSeparateProfilesUsesAutoNoneFlag() {
         val cmd = ByeDpiController.buildStartCommand(
-            strategy = "-s1 -f-1 -t5 -a1",
-            instagramStrategy = "-s2 -a1",
+            strategy = "-r1+s -d1+s -Z",
+            instagramStrategy = "-r1+s -s1+s -Z",
             separateProfiles = true,
             port = 1080,
             useHosts = true,

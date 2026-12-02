@@ -435,18 +435,18 @@ pub async fn resolve_doh(domain: &str) -> Option<String> {
     }
 
     let endpoints = [
-        "https://cloudflare-dns.com/dns-query",
         "https://dns.google/dns-query",
         "https://dns.quad9.net/dns-query",
         "https://dns.adguard-dns.com/dns-query",
+        "https://cloudflare-dns.com/dns-query",
     ];
 
     let client = reqwest::Client::builder()
-        .timeout(Duration::from_millis(1500))
+        .timeout(Duration::from_millis(2000))
         .build()
         .ok()?;
 
-    let (tx, mut rx) = tokio::sync::mpsc::channel(endpoints.len() + 1);
+    let (tx, mut rx) = tokio::sync::mpsc::channel(endpoints.len());
     let mut tasks = Vec::new();
 
     for u in endpoints {
@@ -476,32 +476,9 @@ pub async fn resolve_doh(domain: &str) -> Option<String> {
         }));
     }
 
-    // UDP-резолв через системный resolver как дополнительный кандидат
-    {
-        let domain2 = domain.to_string();
-        let tx = tx.clone();
-        tasks.push(tokio::spawn(async move {
-            let host = format!("{}:443", domain2);
-            if let Ok(Ok(addrs)) = tokio::time::timeout(
-                Duration::from_millis(1500),
-                tokio::net::lookup_host(host),
-            )
-            .await
-            {
-                let ips: Vec<String> = addrs.map(|a| a.ip().to_string()).collect();
-                let p = pick_preferred_ip(&ips);
-                if !p.is_empty() {
-                    let _ = tx.send(Some(p)).await;
-                    return;
-                }
-            }
-            let _ = tx.send(None).await;
-        }));
-    }
+    drop(tx); // Чтобы rx.recv() завершился, когда все DoH-таски завершатся
 
-    drop(tx); // Чтобы rx.recv() завершился, когда все таски завершатся
-
-    let deadline = tokio::time::sleep(Duration::from_millis(1500));
+    let deadline = tokio::time::sleep(Duration::from_millis(2000));
     tokio::pin!(deadline);
 
     let mut final_ip = None;
@@ -516,14 +493,13 @@ pub async fn resolve_doh(domain: &str) -> Option<String> {
                         final_ip = Some(ip);
                         break;
                     }
-                    Some(None) => {} // Таска ничего не нашла
-                    None => break,   // Все таски завершились
+                    Some(None) => {}
+                    None => break,
                 }
             }
         }
     }
 
-    // Отменяем все незавершенные фоновые таски (исправление утечки)
     for t in tasks {
         t.abort();
     }
@@ -533,9 +509,26 @@ pub async fn resolve_doh(domain: &str) -> Option<String> {
             domain.to_string(),
             (ip.clone(), Instant::now() + Duration::from_secs(300)),
         );
+        return final_ip;
     }
-    
-    final_ip
+
+    // Резерв на системный resolver ТОЛЬКО если все DoH не ответили (и не кэшируем в DOH_CACHE,
+    // чтобы не закрепить операторскую DNS-заглушку при сбое).
+    let host = format!("{}:443", domain);
+    if let Ok(Ok(addrs)) = tokio::time::timeout(
+        Duration::from_millis(1000),
+        tokio::net::lookup_host(host),
+    )
+    .await
+    {
+        let ips: Vec<String> = addrs.map(|a| a.ip().to_string()).collect();
+        let p = pick_preferred_ip(&ips);
+        if !p.is_empty() {
+            return Some(p);
+        }
+    }
+
+    None
 }
 
 // ---------------------------------------------------------------------------

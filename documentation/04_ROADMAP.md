@@ -31,6 +31,16 @@
 | ✅ Выполнено | **Кнопка остановки автоподбора в уведомлении** | Action «Остановить» (`StrategyStopReceiver` + `StrategyTester.ACTION_STOP_STRATEGY_TEST`) в шторке Android с корректной отменой HTTP-вызовов и восстановлением `ByeDpiController`. |
 | ✅ Выполнено | **Экспорт отчёта «Сетевого доктора»** | Включение версии приложения, типа физической сети (`Wi-Fi` / `LTE/5G`), DNS и сводки профилей в `DiagnosticsReport.toPlainText()` + кнопка «Отправить» (`Intent.ACTION_SEND`) в `DiagnosticsDialog`. |
 
+---
+
+## 4.4. Релиз `v4.1.1` — Фикс LTE Telegram Proxy, DNS-петли и безфейковых стратегий ByeByeDPI
+
+| Статус | Задача | Описание |
+| :--- | :--- | :--- |
+| ✅ Выполнено | **Реанимация Telegram WS Proxy на LTE (`libtgwsproxy.so`)** | В `src-rust/ws.rs` внедрена нарезка `ClientHello` на 2 TLS-записи (`HelloSplitStream`), в `src-rust/cfproxy.rs` удалена гонка `lookup_host` впереди DoH, в `src-rust/proxy.rs` перебор CF-доменов переведён на `JoinSet` + возвращены дефолтные DC IP (`TelegramProxyService.kt`). |
+| ✅ Выполнено | **Фикс выбора физического DNS и не-VPN сети** | `SmartHostsDnsRelay.getUpstreamDnsIp()` и `MultiBypassVpnService` строго исключают `TRANSPORT_VPN` и `10.10.10.53` при выборе upstream-сети и DNS. |
+| ✅ Выполнено | **Безфейковые стратегии ByeDPI и миграция v16** | Дефолты обновлены на `-r1+s -d1+s -Z` и `-r1+s -s1+s -Z`, расширены мобильные домены `CORE_ANTIDPI_ROOT_DOMAINS` / `seeds_antidpi.txt`, добавлена автомиграция `CURRENT_DOMAINS_VERSION = 16`. |
+
 ### Архитектурные инварианты (не нарушать)
 - Не пропускать российские сервисы, банки, `4pda.*`, `apis.google.com` и `suggestqueries.google.com` через SNI-релеи или десинхронизацию.
 - Не добавлять `com.google.android.gms` в автовыборку приложений и держать `routeAllApps = false` по умолчанию.

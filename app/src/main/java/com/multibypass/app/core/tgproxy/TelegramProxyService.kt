@@ -44,6 +44,8 @@ class TelegramProxyService : Service() {
         private const val WAKELOCK_REFRESH_MS = 25L * 60 * 1000
         private const val STATS_UPDATE_MS = 3_000L
         private const val NATIVE_STOP_WAIT_MS = 3_000L
+        private const val DEFAULT_DC_IPS =
+            "1:149.154.175.50,2:149.154.167.51,3:149.154.175.100,4:149.154.167.91,5:149.154.171.5"
 
         private val _isRunning = MutableStateFlow(false)
         val isRunning: StateFlow<Boolean> = _isRunning.asStateFlow()
@@ -181,7 +183,7 @@ class TelegramProxyService : Service() {
                 val res = NativeTgProxy.startProxy(
                     host = "127.0.0.1",
                     port = port,
-                    dcIps = "",
+                    dcIps = DEFAULT_DC_IPS,
                     secret = secret,
                     verbose = true
                 )
@@ -282,7 +284,7 @@ class TelegramProxyService : Service() {
             val res = NativeTgProxy.startProxy(
                 host = "127.0.0.1",
                 port = port,
-                dcIps = "",
+                dcIps = DEFAULT_DC_IPS,
                 secret = secret,
                 verbose = true
             )

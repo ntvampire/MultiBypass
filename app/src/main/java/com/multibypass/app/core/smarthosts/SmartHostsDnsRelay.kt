@@ -2,6 +2,8 @@ package com.multibypass.app.core.smarthosts
 
 import android.content.Context
 import android.net.ConnectivityManager
+import android.net.Network
+import android.net.NetworkCapabilities
 import android.util.Log
 import com.multibypass.app.core.vpn.MultiBypassVpnService
 import com.multibypass.app.data.model.CORE_ANTIDPI_ROOT_DOMAINS
@@ -292,26 +294,65 @@ object SmartHostsDnsRelay {
         }
     }
 
+    private const val VIRTUAL_TUN_DNS_IP = "10.10.10.53"
+
     /**
-     * Determines the active network's native DNS server (e.g. cellular carrier or Wi-Fi gateway).
+     * Determines the physical non-VPN network's native DNS server (Wi-Fi gateway or cellular carrier).
      */
     fun getUpstreamDnsIp(context: Context): String {
         return try {
             val cm = context.getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager
-            val activeNetwork = cm?.activeNetwork
-            if (activeNetwork != null) {
-                val linkProps = cm.getLinkProperties(activeNetwork)
-                val servers = linkProps?.dnsServers
-                if (!servers.isNullOrEmpty()) {
-                    val ipv4 = servers.firstOrNull { it.address.size == 4 }
-                    if (ipv4 != null) {
-                        return ipv4.hostAddress ?: FALLBACK_DNS_IP
-                    }
+                ?: return FALLBACK_DNS_IP
+
+            val candidateNetworks = cm.allNetworks.mapNotNull { net ->
+                val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+                if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                    caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+                ) {
+                    return@mapNotNull null
+                }
+                net to caps
+            }
+
+            val prioritized: List<Network> = buildList {
+                candidateNetworks.filter { it.second.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }
+                    .forEach { add(it.first) }
+                candidateNetworks.filter { it.second.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }
+                    .forEach { add(it.first) }
+                candidateNetworks.filter {
+                    !it.second.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) &&
+                        !it.second.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR)
+                }.forEach { add(it.first) }
+            }
+
+            for (net in prioritized) {
+                val dns = extractValidIpv4Dns(cm, net)
+                if (dns != null) return dns
+            }
+
+            cm.activeNetwork?.let { active ->
+                val caps = cm.getNetworkCapabilities(active)
+                if (caps == null || !caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) {
+                    extractValidIpv4Dns(cm, active)?.let { return it }
                 }
             }
+
             FALLBACK_DNS_IP
-        } catch (e: Exception) {
+        } catch (_: Exception) {
             FALLBACK_DNS_IP
         }
+    }
+
+    private fun extractValidIpv4Dns(cm: ConnectivityManager, network: Network): String? {
+        val servers = cm.getLinkProperties(network)?.dnsServers ?: return null
+        val ipv4 = servers.firstOrNull { addr ->
+            val host = addr.hostAddress
+            addr.address.size == 4 &&
+                !addr.isLoopbackAddress &&
+                host != null &&
+                host != VIRTUAL_TUN_DNS_IP &&
+                host != "0.0.0.0"
+        }
+        return ipv4?.hostAddress
     }
 }

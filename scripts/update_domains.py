@@ -42,7 +42,7 @@ OUT_STRATEGIES_ASSETS = ASSETS_DIR / "strategies.txt"
 OUT_STRATEGIES_LIST_ASSETS = ASSETS_DIR / "proxytest_strategies.list"
 OUT_SMARTHOSTS_ASSETS = ASSETS_DIR / "smart-no-crutch.hosts"
 
-DEFAULT_STRATEGY = "-s1 -f-1 -t5 -a1"
+DEFAULT_STRATEGY = "-r1+s -d1+s -Z"
 
 # External upstream sources for Anti-DPI
 UPSTREAM_ANTIDPI_URLS = [

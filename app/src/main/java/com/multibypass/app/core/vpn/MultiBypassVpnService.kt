@@ -328,16 +328,34 @@ class MultiBypassVpnService : VpnService() {
         }
     }
 
+    private fun findPhysicalNetwork(cm: ConnectivityManager): Network? {
+        val candidates = cm.allNetworks.mapNotNull { net ->
+            val caps = cm.getNetworkCapabilities(net) ?: return@mapNotNull null
+            if (!caps.hasCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET) ||
+                caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)
+            ) {
+                return@mapNotNull null
+            }
+            net to caps
+        }
+        return candidates.firstOrNull { it.second.hasTransport(NetworkCapabilities.TRANSPORT_WIFI) }?.first
+            ?: candidates.firstOrNull { it.second.hasTransport(NetworkCapabilities.TRANSPORT_CELLULAR) }?.first
+            ?: candidates.firstOrNull()?.first
+    }
+
     private fun registerNetworkTracking() {
         try {
             val cm = getSystemService(Context.CONNECTIVITY_SERVICE) as? ConnectivityManager ?: return
             connectivityManager = cm
             val request = NetworkRequest.Builder()
                 .addCapability(NetworkCapabilities.NET_CAPABILITY_INTERNET)
+                .addCapability(NetworkCapabilities.NET_CAPABILITY_NOT_VPN)
                 .build()
 
             networkCallback = object : ConnectivityManager.NetworkCallback() {
                 override fun onAvailable(network: Network) {
+                    val caps = cm.getNetworkCapabilities(network)
+                    if (caps != null && caps.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
                     Log.i(TAG, "Active underlying network changed to: $network")
                     setUnderlyingNetworks(arrayOf(network))
                     handleUnderlyingNetworkMigration(network)
@@ -345,16 +363,17 @@ class MultiBypassVpnService : VpnService() {
 
                 override fun onLost(network: Network) {
                     Log.i(TAG, "Active underlying network lost: $network")
-                    val active = cm.activeNetwork
-                    if (active != null) {
-                        setUnderlyingNetworks(arrayOf(active))
-                        handleUnderlyingNetworkMigration(active)
+                    val physical = findPhysicalNetwork(cm)
+                    if (physical != null) {
+                        setUnderlyingNetworks(arrayOf(physical))
+                        handleUnderlyingNetworkMigration(physical)
                     } else {
                         setUnderlyingNetworks(null)
                     }
                 }
 
                 override fun onCapabilitiesChanged(network: Network, capabilities: NetworkCapabilities) {
+                    if (capabilities.hasTransport(NetworkCapabilities.TRANSPORT_VPN)) return
                     if (capabilities.hasCapability(NetworkCapabilities.NET_CAPABILITY_VALIDATED)) {
                         setUnderlyingNetworks(arrayOf(network))
                         handleUnderlyingNetworkMigration(network)
@@ -362,7 +381,7 @@ class MultiBypassVpnService : VpnService() {
                 }
             }
             cm.registerNetworkCallback(request, networkCallback!!)
-            val initialNet = cm.activeNetwork
+            val initialNet = findPhysicalNetwork(cm)
             if (initialNet != null) {
                 setUnderlyingNetworks(arrayOf(initialNet))
             }

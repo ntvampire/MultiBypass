@@ -12,7 +12,7 @@
   - DNS-запросы (`UDP :53`) в `Socks5Dispatcher` обрабатываются асинхронно в корутинах без блокировки очереди при таймаутах.
   - Anti-DPI домены разрешаются через зашифрованный DNS-over-HTTPS (`dns.google` -> `dns.quad9.net` -> UDP fallback) с кэшированием IPv4 в памяти (`120 сек`), что исключает перехват и спуфинг `UDP :53` со стороны сотовых операторов.
 - ✅ **Wildcard-зоны CDN**: суффиксная проверка корневых доменов (`*.googlevideo.com`, `*.googleusercontent.com`, `*.gvt1.com`, `*.gvt2.com`, `*.fbcdn.net`, `*.cdninstagram.com`, `*.discord.com` и др.).
-- ✅ **Раздельные профили десинхронизации (`-A n`)**: независимые стратегии для группы Meta/Instagram (по умолчанию `-s2 -a1`) и YouTube/Discord/General (по умолчанию `-s1 -f-1 -t5 -a1`) с корректным переключением групп по `--hosts` (`ByeDpiController.kt`).
+- ✅ **Раздельные профили десинхронизации (`-A n`)**: независимые стратегии для группы Meta/Instagram (по умолчанию `-r1+s -s1+s -Z`) и YouTube/Discord/General (по умолчанию `-r1+s -d1+s -Z`) с корректным переключением групп по `--hosts` и флагом `-Z` против склейки сегментов ядром (`ByeDpiController.kt`).
 - ✅ **Автоподбор стратегий в фоне**:
   - Пул из 50 современных пресетов (`seeds_strategies.txt`).
   - Тестирование через DoH по целям `YT`, `YTV`, `YTI` (`i.ytimg.com` превью CDN), `IG` с `WakeLock`.

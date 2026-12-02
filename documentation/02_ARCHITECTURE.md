@@ -16,9 +16,9 @@
                ▼                                     ┌───────────┴───────────┐
     ByeDpiController (:1080)                         ▼                       ▼
      (нативный libbyedpi.so)                   [ DNS :53 ]             [ Прочий UDP ]
-     ├─ Группа Meta/IG (-s2 -a1)           SmartHostsDnsRelay         Прямой сокет
+     ├─ Группа Meta/IG (-r1+s -s1+s -Z)    SmartHostsDnsRelay         Прямой сокет
      └─ Группа YT/General                 ├─ Type 65 -> NODATA          (protect())
-        (-s1 -f-1 -t5 -a1)                ├─ SmartHosts -> SNI IP
+        (-r1+s -d1+s -Z)                  ├─ SmartHosts -> SNI IP
                                           ├─ Anti-DPI -> Clean DNS
                                           │  (8.8.8.8 / 1.1.1.1 / 9.9.9.9 / 77.88.8.8)
                                           └─ Прочее -> DNS оператора

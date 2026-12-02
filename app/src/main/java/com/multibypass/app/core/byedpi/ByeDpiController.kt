@@ -81,8 +81,8 @@ object ByeDpiController {
     }
 
     suspend fun start(
-        strategy: String = "-s1 -f-1 -t5 -a1",
-        instagramStrategy: String = "-s2 -a1",
+        strategy: String = "-r1+s -d1+s -Z",
+        instagramStrategy: String = "-r1+s -s1+s -Z",
         separateProfiles: Boolean = true,
         port: Int = DEFAULT_PORT,
         useHosts: Boolean = true
@@ -159,7 +159,7 @@ object ByeDpiController {
 
     internal fun buildStartCommand(
         strategy: String,
-        instagramStrategy: String = "-s2 -a1",
+        instagramStrategy: String = "-r1+s -s1+s -Z",
         separateProfiles: Boolean = true,
         port: Int = DEFAULT_PORT,
         useHosts: Boolean = true,

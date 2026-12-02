@@ -668,41 +668,29 @@ async fn cfproxy_acquire_ws(
     let mut ws: Option<RawWebSocket> = None;
     let mut chosen_domain = String::new();
 
-    if !ordered.is_empty() && !ordered[0].is_empty() {
-        let (w, d) = try_cfproxy_base_domain(dc, &ordered[0]).await;
-        ws = w;
-        chosen_domain = d;
-    }
-
-    if ws.is_none() && ordered.len() > 1 {
-        let remaining_domains: Vec<String> = ordered[1..].to_vec();
-        let sem = Arc::new(tokio::sync::Semaphore::new(CFPROXY_FALLBACK_PARALLEL));
-        let mut handles = Vec::new();
-        for bd in remaining_domains {
-            let sem = sem.clone();
+    for batch in ordered.chunks(CFPROXY_FALLBACK_PARALLEL) {
+        let mut set: tokio::task::JoinSet<(Option<RawWebSocket>, String)> =
+            tokio::task::JoinSet::new();
+        for bd in batch {
+            let domain = bd.clone();
             let cancel = cancel_token.clone();
-            handles.push(tokio::spawn(async move {
+            set.spawn(async move {
                 tokio::select! {
-                    _ = cancel.cancelled() => None,
-                    r = async {
-                        let _p = sem.acquire().await.ok()?;
-                        let (w, d) = try_cfproxy_base_domain(dc, &bd).await;
-                        w.map(|ws| (ws, d))
-                    } => r,
+                    _ = cancel.cancelled() => (None, String::new()),
+                    res = try_cfproxy_base_domain(dc, &domain) => res,
                 }
-            }));
+            });
         }
-        for h in handles {
-            if let Ok(Some((w, d))) = h.await {
-                if ws.is_none() {
-                    ws = Some(w);
-                    chosen_domain = d;
-                } else {
-                    tokio::spawn(async move {
-                        w.close().await;
-                    });
-                }
+        while let Some(joined) = set.join_next().await {
+            if let Ok((Some(w), d)) = joined {
+                ws = Some(w);
+                chosen_domain = d;
+                set.abort_all();
+                break;
             }
+        }
+        if ws.is_some() {
+            break;
         }
     }
 
@@ -986,16 +974,23 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
     let fail_until = DC_FAIL_UNTIL.read().get(&dc_key).copied().unwrap_or(0.0);
     let ws_timeout = if now < fail_until {
         WS_FAIL_TIMEOUT
+    } else if CFPROXY_ENABLED.load(Ordering::Relaxed) {
+        2.5
     } else {
-        10.0
+        8.0
     };
 
     let domains = ws_domains(dc, is_media);
+    let direct_domains = if now < fail_until && domains.len() > 1 {
+        domains[..1].to_vec()
+    } else {
+        domains.clone()
+    };
     let (mut ws_opt, ws_failed_redirect, all_redirects) =
         if let Some(w) = pool.get(dc, is_media, target.clone(), domains.clone()).await {
             (Some(w), false, false)
         } else {
-            connect_direct_ws(&target, &domains, ws_timeout).await
+            connect_direct_ws(&target, &direct_domains, ws_timeout).await
         };
 
     if ws_opt.is_none() {

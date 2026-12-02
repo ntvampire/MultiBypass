@@ -1,5 +1,20 @@
 # MultiBypass — Актуальный стабильный релиз
 
+## MultiBypass v4.1.1
+*Фикс Telegram WS Proxy на мобильных сетях (`TLS Record Split` + DoH без перехвата DNS), исправление DNS-петли VPN и безфейковые стратегии ByeByeDPI (`-r1+s -d1+s -Z`)*
+
+### 🚀 Что исправлено в v4.1.1:
+- **Telegram WS Proxy (`libtgwsproxy.so`) на LTE и Wi-Fi**:
+  - Внедрена нарезка исходящего TLS `ClientHello` на две отдельные TLS-записи (`HelloSplitStream` по методике `hellosplit`) перед рукопожатием — обходит SNI-блокировку Cloudflare и Telegram на мобильных операторах.
+  - Исправлен резолвер DoH: системный DNS больше не перебивает зашифрованный DoH в гонке (устранено кэширование операторской заглушки), а поиск рабочих CF-доменов переведён на быстрый параллельный пул (`JoinSet`).
+  - Возвращена быстрая проверка прямых IP датацентров Telegram перед CF-фоллбэком.
+- **ByeByeDPI и VPN DNS-маршрутизация**:
+  - Исправлен выбор `getUpstreamDnsIp()` и `NetworkRequest` в `MultiBypassVpnService` — исключён захват собственного VPN-интерфейса (`10.10.10.53`) вместо DNS Wi-Fi/LTE.
+  - Обновлены стратегии по умолчанию и пул из 50 пресетов (`CURRENT_DOMAINS_VERSION = 16`): нестабильный `-s1 -f-1 -t5 -a1` и `-s2 -a1` заменены на безфейковые `-r1+s -d1+s -Z` и `-r1+s -s1+s -Z` (TLS Record Split по SNI + Wait-Send `-Z` против склейки пакетов ядром Android).
+  - Расширены корневые списки мобильных доменов YouTube и Instagram (`gstatic.com`, `play.googleapis.com`, `mqtt-mini.facebook.com`, `lookaside.instagram.com` и др.).
+
+---
+
 ## MultiBypass v4.1.0
 *Проверка TLS-сертификатов в `libtgwsproxy.so` (`webpki-roots`), health-check SNI-релеев, кнопка остановки автоподбора и экспорт отчёта «Сетевого доктора»*
 
