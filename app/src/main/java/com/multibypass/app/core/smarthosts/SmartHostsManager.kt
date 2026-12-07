@@ -29,6 +29,10 @@ object SmartHostsManager {
     @Volatile
     private var hostMap: Map<String, List<String>> = emptyMap()
 
+    // Fast O(1) lookup set of all SmartHosts SNI relay IPv4 addresses
+    @Volatile
+    private var ipSet: Set<String> = emptySet()
+
     private val _domainCount = MutableStateFlow(0)
     val domainCount: StateFlow<Int> = _domainCount.asStateFlow()
 
@@ -92,6 +96,7 @@ object SmartHostsManager {
      */
     fun loadFromLines(lines: List<String>): Int {
         val newMap = mutableMapOf<String, MutableList<String>>()
+        val newIpSet = HashSet<String>(lines.size)
 
         for (rawLine in lines) {
             val line = rawLine.trim()
@@ -105,6 +110,7 @@ object SmartHostsManager {
                 continue
             }
 
+            var hasValidDomain = false
             for (i in 1 until tokens.size) {
                 val domain = tokens[i].trim().trimEnd('.').lowercase()
                 if (domain.isNotEmpty() && !domain.startsWith("#") && domain != "localhost") {
@@ -113,11 +119,16 @@ object SmartHostsManager {
                     if (!list.contains(ip)) {
                         list.add(ip)
                     }
+                    hasValidDomain = true
                 }
+            }
+            if (hasValidDomain) {
+                newIpSet.add(ip)
             }
         }
 
         hostMap = newMap
+        ipSet = newIpSet
         val count = newMap.size
         _domainCount.value = count
         Log.i(TAG, "Loaded $count unique geoblock domains into SmartHosts table")
@@ -157,10 +168,20 @@ object SmartHostsManager {
     }
 
     /**
+     * Checks if an IPv4 address belongs to known SmartHosts SNI relay nodes.
+     */
+    fun isSmartHostIp(ip: String): Boolean {
+        val clean = ip.trim()
+        if (clean.isEmpty()) return false
+        return ipSet.contains(clean)
+    }
+
+    /**
      * Clear table for testing or reset.
      */
     fun clear() {
         hostMap = emptyMap()
+        ipSet = emptySet()
         _domainCount.value = 0
     }
 }

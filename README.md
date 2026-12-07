@@ -40,10 +40,14 @@
 - **Автоподбор стратегий (Benchmark)**: встроенный циклический замер задержки (RTT, latency в мс) к контрольным мобильным узлам (интерфейс YouTube, потоковые серверы Googlevideo, Instagram) и применение наиболее эффективного пресета в один клик.
 - Точечная фильтрация: десинхронизация применяется строго к проблемным доменам, отечественные сервисы передаются прозрачно без искажения пакетов.
 
-### 2. Обход Telegram (Автономный WS-прокси)
-- Автономный локальный демон MTProto-прокси на порту `127.0.0.1:1443` (`libtgwsproxy.so` на Rust) с инкапсуляцией трафика в WebSocket over TLS через глобальную сеть CDN Cloudflare (`/apiws`).
-- Полная независимость: работает локально на устройстве независимо от системного VPN-туннеля (Telegram не требует включения в список раздельного туннелирования).
-- Управление в один клик: удобная плитка в шторке быстрых настроек Android (Quick Settings Tile) и прямое открытие параметров прокси в установленном клиенте Telegram (официальный, AyuGram, Nekogram, Plus и др.) без лишнего копирования в буфер обмена.
+### 2. Обход Telegram (Прозрачный режим внутри VPN)
+- Полностью прозрачный перехват трафика Telegram (`TELEGRAM_PACKAGES`) на уровне TUN-интерфейса (`Socks5Dispatcher`) без необходимости прописывать прокси или секрет в самом клиенте Telegram.
+- В режиме **ByeByeDPI** трафик подсетей Telegram (`149.154.*`, `91.108.*`, `95.161.*`, `185.76.151.*`) автоматически уходит на прозрачный SOCKS5-вход `libtgwsproxy.so` (`127.0.0.1:1444`) с балансировкой WS / Cloudflare WS / TCP.
+- В режиме **Opera Proxy** соединения Telegram прозрачно маршрутизируются через туннель Opera Proxy выбранного региона.
+
+### 3. Туннельный движок Opera Proxy (`liboperaproxy.so`)
+- Переключаемый нативный движок **`Alexey71/opera-proxy`** (Go, SOCKS5 на `127.0.0.1:1081`) для сетей, где TCP-десинхронизация заблокирована.
+- Выбор локации (`EU`, `AS`, `AM`), опциональный `-fake-SNI`, автоматический обход российских доменов (`-proxy-bypass *.ru,*.su,*.xn--p1ai`) и сохранение прямой работы `SmartHosts`.
 
 ### 3. Обход геоблока (SmartHosts & DNS-релей)
 - Локальная прозрачная маршрутизация (0 мс) зарубежных сервисов с санкционными ограничениями (ChatGPT, Claude, Gemini, Adobe, Canva и др.) на проверенные европейские SNI-шлюзы.
@@ -84,8 +88,11 @@
 - **[hev-socks5-tunnel](https://github.com/heiher/hev-socks5-tunnel)** (автор: [@heiher](https://github.com/heiher))  
   Высокопроизводительный транслятор виртуального интерфейса TUN в протокол SOCKS5 (`libhev-socks5-tunnel.so`).
 
-- **[tg-ws-proxy](https://github.com/Flowseal/zapret-discord-youtube)** / **[tg-ws-proxy-android](https://github.com/amurcanov/tg-ws-proxy-android)** (авторы: Flowseal, amurcanov, coyove)  
-  Высокопроизводительный нативный демон инкапсуляции трафика MTProto в WebSocket over TLS (`libtgwsproxy.so`).
+- **[tg-ws-proxy](https://github.com/Flowseal/zapret-discord-youtube)** / **[tg-ws-proxy-rs](https://github.com/valnesfjord/tg-ws-proxy-rs)** (авторы: Flowseal, valnesfjord, amurcanov, coyove)  
+  Высокопроизводительный нативный движок инкапсуляции MTProto в WebSocket over TLS и прозрачный SOCKS5-режим (`libtgwsproxy.so`).
+
+- **[opera-proxy](https://github.com/Alexey71/opera-proxy)** (автор: [@Snawoot](https://github.com/Snawoot), форк: [@Alexey71](https://github.com/Alexey71))  
+  Локальный SOCKS5-туннель с поддержкой выбора региона, `-fake-SNI` и DoH bootstrap (`liboperaproxy.so`).
 
 - **[RussiaFancyLists](https://github.com/Noktomezo/RussiaFancyLists)** (автор: [@Noktomezo](https://github.com/Noktomezo))  
   База соответствий доменов и адресов (`smart-no-crutch`) для локальной маршрутизации и обхода геоблоков.

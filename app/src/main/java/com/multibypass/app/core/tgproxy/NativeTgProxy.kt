@@ -1,8 +1,13 @@
 package com.multibypass.app.core.tgproxy
 
+import android.content.Context
+import android.util.Log
 import com.sun.jna.Library
 import com.sun.jna.Native
 import com.sun.jna.Pointer
+import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.StateFlow
+import kotlinx.coroutines.flow.asStateFlow
 
 interface TgProxyLibrary : Library {
     companion object {
@@ -13,6 +18,8 @@ interface TgProxyLibrary : Library {
 
     fun StartProxy(host: String, port: Int, dcIps: String, secret: String, verbose: Int): Int
     fun StopProxy(): Int
+    fun StartSocksProxy(host: String, port: Int, dcIps: String, verbose: Int): Int
+    fun StopSocksProxy(): Int
     fun SetPoolSize(size: Int)
     fun SetBufferSizeKb(kb: Int)
     fun SetCfProxyCacheDir(cacheDir: String)
@@ -28,6 +35,53 @@ interface TgProxyLibrary : Library {
 }
 
 object NativeTgProxy {
+    private val _isTransparentRunning = MutableStateFlow(false)
+    val isTransparentRunning: StateFlow<Boolean> = _isTransparentRunning.asStateFlow()
+
+    fun startTransparentSocks(
+        context: Context,
+        port: Int = 1444,
+        dcIps: String = "",
+        verbose: Boolean = true
+    ): Boolean {
+        return try {
+            TgProxyLibrary.INSTANCE.StopSocksProxy()
+            setPoolSize(4)
+            setBufferSizeKb(256)
+            setCfProxyCacheDir(context.cacheDir.absolutePath)
+            setCfProxyConfig(enabled = true, priority = true, userDomain = "")
+            setDisableSecure(true)
+            val res = TgProxyLibrary.INSTANCE.StartSocksProxy(
+                "127.0.0.1",
+                port,
+                dcIps,
+                if (verbose) 1 else 0
+            )
+            val ok = res == 0
+            _isTransparentRunning.value = ok
+            Log.i("NativeTgProxy", "StartSocksProxy(127.0.0.1:$port) -> code=$res")
+            ok
+        } catch (e: Throwable) {
+            Log.e("NativeTgProxy", "Failed to start transparent SOCKS5 proxy: ${e.message}", e)
+            _isTransparentRunning.value = false
+            false
+        }
+    }
+
+    fun stopTransparentSocks() {
+        try {
+            TgProxyLibrary.INSTANCE.StopSocksProxy()
+        } catch (e: Throwable) {
+            Log.w("NativeTgProxy", "Failed to stop transparent SOCKS5 proxy: ${e.message}")
+        } finally {
+            _isTransparentRunning.value = false
+        }
+    }
+
+    fun setTransparentRunning(running: Boolean) {
+        _isTransparentRunning.value = running
+    }
+
     fun startProxy(
         host: String = "127.0.0.1",
         port: Int = 1443,

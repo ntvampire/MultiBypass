@@ -876,7 +876,6 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
         dc = -dc;
     }
     let is_media = dc_raw < 0;
-    let m_tag = media_tag(is_media);
 
     let mut clt_enc_prekey_and_iv = [0u8; 48];
     for i in 0..48 {
@@ -886,6 +885,40 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
     hash_enc.update(&clt_enc_prekey_and_iv[..32]);
     hash_enc.update(&secret_bytes);
     let clt_encryptor = new_aes_ctr(&hash_enc.finalize(), &clt_enc_prekey_and_iv[32..]);
+
+    let mut proto_bytes = [0u8; 4];
+    proto_bytes.copy_from_slice(proto_tag);
+    bridge_mtproto_upstream(
+        pool,
+        conn,
+        label,
+        dc,
+        is_media,
+        proto,
+        proto_bytes,
+        clt_decryptor,
+        clt_encryptor,
+        cancel_token,
+    )
+    .await;
+}
+
+/// Shared upstream relay ladder (WS pool -> direct WS -> Cloudflare WS fallback -> TCP fallback)
+/// used by both the MTProxy handshake handler and transparent SOCKS5 mode.
+#[allow(clippy::too_many_arguments)]
+pub async fn bridge_mtproto_upstream(
+    pool: Arc<WsPool>,
+    conn: TcpStream,
+    label: String,
+    dc: i32,
+    is_media: bool,
+    proto: u32,
+    proto_bytes: [u8; 4],
+    clt_decryptor: TrackedStream,
+    clt_encryptor: TrackedStream,
+    cancel_token: CancellationToken,
+) {
+    let m_tag = media_tag(is_media);
 
     // relayInit генерация (1-в-1 c Go)
     let mut relay_init = [0u8; 64];
@@ -929,7 +962,7 @@ pub async fn handle_client(pool: Arc<WsPool>, mut conn: TcpStream, cancel_token:
     LittleEndian::write_u16(&mut dc_bytes, dc_idx as u16);
 
     let mut tail_plain = [0u8; 8];
-    tail_plain[0..4].copy_from_slice(proto_tag);
+    tail_plain[0..4].copy_from_slice(&proto_bytes);
     tail_plain[4..6].copy_from_slice(&dc_bytes);
     rand::thread_rng().fill_bytes(&mut tail_plain[6..8]);
 

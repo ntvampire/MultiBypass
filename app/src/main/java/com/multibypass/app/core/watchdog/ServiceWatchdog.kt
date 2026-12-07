@@ -11,8 +11,10 @@ import android.net.NetworkRequest
 import android.os.Build
 import android.util.Log
 import com.multibypass.app.core.byedpi.ByeDpiController
-import com.multibypass.app.core.tgproxy.TelegramProxyService
+import com.multibypass.app.core.operaproxy.OperaProxyController
+import com.multibypass.app.core.tgproxy.NativeTgProxy
 import com.multibypass.app.core.vpn.MultiBypassVpnService
+import com.multibypass.app.data.model.TunnelEngine
 import com.multibypass.app.data.model.VpnStatus
 import com.multibypass.app.data.repository.SettingsRepository
 import kotlinx.coroutines.*
@@ -94,36 +96,9 @@ object ServiceWatchdog {
         checkMutex.withLock {
             if (isTesting) return@withLock
             try {
-                checkTelegramProxy(context, repository, source)
                 checkVpnComponents(context, repository, source)
             } catch (e: Exception) {
                 Log.w(TAG, "Error in ServiceWatchdog check ($source): ${e.message}")
-            }
-        }
-    }
-
-    private suspend fun checkTelegramProxy(context: Context, repository: SettingsRepository, source: String) {
-        val tgConfig = repository.tgConfig.value
-        if (!tgConfig.enabled) {
-            return
-        }
-
-        val port = tgConfig.port
-        val isListening = isPortListening("127.0.0.1", port, PROBE_TIMEOUT_MS)
-
-        if (!isListening) {
-            Log.w(TAG, "Watchdog ($source): TG Proxy on 127.0.0.1:$port is unreachable. Restarting...")
-            TelegramProxyService.updateRunningState(false)
-            val success = TelegramProxyService.restartProxy(context)
-            if (success) {
-                delay(400)
-                val recovered = isPortListening("127.0.0.1", port, PROBE_TIMEOUT_MS)
-                Log.i(TAG, "Watchdog ($source): TG Proxy restart recovered=$recovered")
-                TelegramProxyService.updateRunningState(recovered)
-            }
-        } else {
-            if (!TelegramProxyService.isRunning.value) {
-                TelegramProxyService.updateRunningState(true)
             }
         }
     }
@@ -135,21 +110,48 @@ object ServiceWatchdog {
             return
         }
 
-        // Check ByeByeDPI port
-        val byeDpiPort = ByeDpiController.DEFAULT_PORT
-        val byeDpiListening = isPortListening("127.0.0.1", byeDpiPort, PROBE_TIMEOUT_MS)
-        if (!byeDpiListening && !isTesting) {
-            // Two-step verification before taking action
-            delay(500)
-            if (!isPortListening("127.0.0.1", byeDpiPort, PROBE_TIMEOUT_MS) && !isTesting) {
-                Log.w(TAG, "Watchdog ($source): ByeByeDPI on port $byeDpiPort is not responding after retry. Restarting...")
-                val antiDpiConfig = repository.antiDpiConfig.value
-                ByeDpiController.start(
-                    strategy = antiDpiConfig.strategy,
-                    instagramStrategy = antiDpiConfig.instagramStrategy,
-                    separateProfiles = antiDpiConfig.separateProfiles,
-                    port = byeDpiPort
-                )
+        val engine = repository.tunnelEngine.value
+        val tgConfig = repository.tgConfig.value
+        val operaConfig = repository.operaConfig.value
+
+        if (engine == TunnelEngine.OPERA_PROXY) {
+            val operaListening = isPortListening("127.0.0.1", operaConfig.port, PROBE_TIMEOUT_MS)
+            if (!operaListening && !isTesting) {
+                delay(500)
+                if (!isPortListening("127.0.0.1", operaConfig.port, PROBE_TIMEOUT_MS) && !isTesting) {
+                    Log.w(TAG, "Watchdog ($source): Opera Proxy on port ${operaConfig.port} down, restarting...")
+                    val upstream = if (operaConfig.fallbackViaByeDpi && isPortListening("127.0.0.1", ByeDpiController.DEFAULT_PORT, PROBE_TIMEOUT_MS)) {
+                        ByeDpiController.DEFAULT_PORT
+                    } else null
+                    OperaProxyController.start(context, operaConfig, upstream)
+                }
+            }
+        } else {
+            val byeDpiPort = ByeDpiController.DEFAULT_PORT
+            val byeDpiListening = isPortListening("127.0.0.1", byeDpiPort, PROBE_TIMEOUT_MS)
+            if (!byeDpiListening && !isTesting) {
+                delay(500)
+                if (!isPortListening("127.0.0.1", byeDpiPort, PROBE_TIMEOUT_MS) && !isTesting) {
+                    Log.w(TAG, "Watchdog ($source): ByeByeDPI on port $byeDpiPort is not responding after retry. Restarting...")
+                    val antiDpiConfig = repository.antiDpiConfig.value
+                    ByeDpiController.start(
+                        strategy = antiDpiConfig.strategy,
+                        instagramStrategy = antiDpiConfig.instagramStrategy,
+                        separateProfiles = antiDpiConfig.separateProfiles,
+                        port = byeDpiPort
+                    )
+                }
+            }
+        }
+
+        if (tgConfig.enabled && (engine == TunnelEngine.BYEDPI || !OperaProxyController.isAlive())) {
+            val tgListening = isPortListening("127.0.0.1", tgConfig.port, PROBE_TIMEOUT_MS)
+            if (!tgListening && !isTesting) {
+                Log.w(TAG, "Watchdog ($source): Transparent TG SOCKS5 on ${tgConfig.port} down. Restarting...")
+                NativeTgProxy.setTransparentRunning(false)
+                NativeTgProxy.startTransparentSocks(context, port = tgConfig.port)
+            } else if (tgListening && !NativeTgProxy.isTransparentRunning.value) {
+                NativeTgProxy.setTransparentRunning(true)
             }
         }
     }

@@ -4,9 +4,11 @@ import android.content.Context
 import android.content.SharedPreferences
 import com.google.gson.Gson
 import com.multibypass.app.data.model.AntiDpiGroupConfig
+import com.multibypass.app.data.model.OperaProxyConfig
 import com.multibypass.app.data.model.SmartHostsConfig
 import com.multibypass.app.data.model.StrategyTestResult
-import com.multibypass.app.data.model.TelegramProxyConfig
+import com.multibypass.app.data.model.TelegramBypassConfig
+import com.multibypass.app.data.model.TunnelEngine
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.StateFlow
 import kotlinx.coroutines.flow.asStateFlow
@@ -18,13 +20,14 @@ class SettingsRepository(private val context: Context) {
         private const val KEY_SMARTHOSTS_CONFIG = "key_smarthosts_config"
         private const val KEY_ANTIDPI_CONFIG = "key_antidpi_config"
         private const val KEY_TG_CONFIG = "key_tg_config"
-        private const val KEY_TG_SECRET = "key_tg_secret"
+        private const val KEY_TUNNEL_ENGINE = "key_tunnel_engine"
+        private const val KEY_OPERA_CONFIG = "key_opera_config"
         private const val KEY_BOOT_AUTOSTART = "key_boot_autostart"
         private const val KEY_WATCHDOG_ENABLED = "key_watchdog_enabled"
         private const val KEY_ROUTED_APPS = "key_routed_apps"
         private const val KEY_ROUTE_ALL_APPS = "key_route_all_apps"
         private const val KEY_DOMAINS_VERSION = "key_domains_version"
-        private const val CURRENT_DOMAINS_VERSION = 16
+        private const val CURRENT_DOMAINS_VERSION = 17
         private const val KEY_LAST_STRATEGY_RESULTS = "key_last_strategy_results"
         private const val KEY_LAST_STRATEGY_TIMESTAMP = "key_last_strategy_timestamp"
 
@@ -48,7 +51,13 @@ class SettingsRepository(private val context: Context) {
     val antiDpiConfig: StateFlow<AntiDpiGroupConfig> = _antiDpiConfig.asStateFlow()
 
     private val _tgConfig = MutableStateFlow(loadTgConfig())
-    val tgConfig: StateFlow<TelegramProxyConfig> = _tgConfig.asStateFlow()
+    val tgConfig: StateFlow<TelegramBypassConfig> = _tgConfig.asStateFlow()
+
+    private val _tunnelEngine = MutableStateFlow(loadTunnelEngine())
+    val tunnelEngine: StateFlow<TunnelEngine> = _tunnelEngine.asStateFlow()
+
+    private val _operaConfig = MutableStateFlow(loadOperaConfig())
+    val operaConfig: StateFlow<OperaProxyConfig> = _operaConfig.asStateFlow()
 
     private val _bootAutoStart = MutableStateFlow(prefs.getBoolean(KEY_BOOT_AUTOSTART, false))
     val bootAutoStart: StateFlow<Boolean> = _bootAutoStart.asStateFlow()
@@ -124,6 +133,15 @@ class SettingsRepository(private val context: Context) {
                 prefs.edit().putBoolean(KEY_ROUTE_ALL_APPS, false).apply()
             }
 
+            if (domainVer < 17) {
+                // Migrate legacy local MTProto port 1443 -> transparent SOCKS5 port 1444
+                val currentTg = _tgConfig.value
+                if (currentTg.port != 1444) {
+                    updateTgConfig(currentTg.copy(port = 1444))
+                }
+                prefs.edit().remove("key_tg_secret").apply()
+            }
+
             // Invalidate legacy cached list files so updated bundled presets and lists take immediate effect
             try {
                 java.io.File(context.filesDir, "strategies.txt").takeIf { it.exists() }?.delete()
@@ -159,18 +177,21 @@ class SettingsRepository(private val context: Context) {
         prefs.edit().putString(KEY_ANTIDPI_CONFIG, gson.toJson(config)).apply()
     }
 
-    fun updateTgConfig(config: TelegramProxyConfig) {
-        val wasEnabled = _tgConfig.value.enabled
+    fun updateTgConfig(config: TelegramBypassConfig) {
         _tgConfig.value = config
         prefs.edit()
             .putString(KEY_TG_CONFIG, gson.toJson(config))
-            .putString(KEY_TG_SECRET, config.secret)
             .apply()
+    }
 
-        // Если обход выключен пользователем, гарантированно останавливаем сервис прокси
-        if (wasEnabled && !config.enabled) {
-            com.multibypass.app.core.tgproxy.TelegramProxyService.stop(context)
-        }
+    fun setTunnelEngine(engine: TunnelEngine) {
+        _tunnelEngine.value = engine
+        prefs.edit().putString(KEY_TUNNEL_ENGINE, engine.name).apply()
+    }
+
+    fun updateOperaConfig(config: OperaProxyConfig) {
+        _operaConfig.value = config
+        prefs.edit().putString(KEY_OPERA_CONFIG, gson.toJson(config)).apply()
     }
 
     fun isTelegramTransparentActive(): Boolean {
@@ -263,45 +284,49 @@ class SettingsRepository(private val context: Context) {
         }
     }
 
-    private fun loadTgConfig(): TelegramProxyConfig {
-        val savedSecret = prefs.getString(KEY_TG_SECRET, null)
+    private fun loadTgConfig(): TelegramBypassConfig {
         val json = prefs.getString(KEY_TG_CONFIG, null)
-        var config: TelegramProxyConfig? = null
+        var config: TelegramBypassConfig? = null
 
         if (json != null) {
             try {
-                config = gson.fromJson(json, TelegramProxyConfig::class.java)
+                config = gson.fromJson(json, TelegramBypassConfig::class.java)
             } catch (_: Exception) {}
         }
 
-        val secretCandidate = config?.secret ?: savedSecret
-        val isCandidateValid = secretCandidate != null &&
-                secretCandidate.length == 32 &&
-                secretCandidate.all { it in "0123456789abcdefABCDEF" } &&
-                secretCandidate != "00000000000000000000000000000000"
-
-        val finalSecret = if (isCandidateValid && secretCandidate != null) {
-            secretCandidate
-        } else {
-            generateRandomHexSecret()
+        val finalConfig = (config ?: TelegramBypassConfig()).let { cfg ->
+            if (cfg.port <= 0 || cfg.port == 1443) cfg.copy(port = 1444) else cfg
         }
 
-        val finalConfig = (config ?: TelegramProxyConfig()).copy(secret = finalSecret)
-
-        if (json == null || savedSecret == null || !isCandidateValid) {
+        if (json == null || config != finalConfig) {
             prefs.edit()
                 .putString(KEY_TG_CONFIG, gson.toJson(finalConfig))
-                .putString(KEY_TG_SECRET, finalSecret)
                 .apply()
         }
 
         return finalConfig
     }
 
-    private fun generateRandomHexSecret(): String {
-        val bytes = ByteArray(16)
-        java.security.SecureRandom().nextBytes(bytes)
-        return bytes.joinToString("") { "%02x".format(it) }
+    private fun loadTunnelEngine(): TunnelEngine {
+        val raw = prefs.getString(KEY_TUNNEL_ENGINE, null) ?: return TunnelEngine.BYEDPI
+        return try {
+            TunnelEngine.valueOf(raw)
+        } catch (_: Exception) {
+            TunnelEngine.BYEDPI
+        }
+    }
+
+    private fun loadOperaConfig(): OperaProxyConfig {
+        val json = prefs.getString(KEY_OPERA_CONFIG, null) ?: return OperaProxyConfig()
+        return try {
+            val parsed = gson.fromJson(json, OperaProxyConfig::class.java) ?: OperaProxyConfig()
+            parsed.copy(
+                country = parsed.country.ifBlank { "EU" },
+                port = if (parsed.port <= 0) 1081 else parsed.port
+            )
+        } catch (_: Exception) {
+            OperaProxyConfig()
+        }
     }
 }
 

@@ -17,8 +17,12 @@ import com.multibypass.app.MainActivity
 import com.multibypass.app.MultiBypassApplication
 import com.multibypass.app.R
 import com.multibypass.app.core.byedpi.ByeDpiController
+import com.multibypass.app.core.operaproxy.OperaProxyController
 import com.multibypass.app.core.smarthosts.SmartHostsManager
+import com.multibypass.app.core.tgproxy.NativeTgProxy
 import com.multibypass.app.core.watchdog.ServiceWatchdog
+import com.multibypass.app.data.model.TELEGRAM_PACKAGES
+import com.multibypass.app.data.model.TunnelEngine
 import com.multibypass.app.data.model.VpnStatus
 import com.multibypass.app.data.repository.SettingsRepository
 import io.github.romanvht.byedpi.core.ByeDpiProxy
@@ -130,14 +134,28 @@ class MultiBypassVpnService : VpnService() {
         startForeground(NOTIFICATION_ID, createNotification())
 
         serviceScope.launch {
-            try {
-                val repository = SettingsRepository.getInstance(applicationContext)
-                val antiDpiConfig = repository.antiDpiConfig.value
+            vpnMutex.withLock {
+                startVpnLocked()
+            }
+        }
+    }
 
-                // 0. Initialize SmartHosts geoblock database
-                SmartHostsManager.initialize(applicationContext)
+    private suspend fun startEnginesLocked(repository: SettingsRepository) {
+        val antiDpiConfig = repository.antiDpiConfig.value
+        val engine = repository.tunnelEngine.value
+        val operaConfig = repository.operaConfig.value
+        val tgConfig = repository.tgConfig.value
 
-                // 1. Start ByeByeDPI daemon on port 1080 with clean anti-DPI hosts whitelist
+        SmartHostsManager.initialize(applicationContext)
+
+        if (engine == TunnelEngine.OPERA_PROXY) {
+            var operaOk = OperaProxyController.start(
+                context = applicationContext,
+                config = operaConfig,
+                upstreamSocksPort = null
+            )
+            if (!operaOk && operaConfig.fallbackViaByeDpi) {
+                Log.w(TAG, "Opera Proxy direct bootstrap failed, retrying via ByeByeDPI")
                 ByeDpiController.ensureHostsFile(applicationContext)
                 ByeDpiController.start(
                     strategy = antiDpiConfig.strategy,
@@ -145,99 +163,181 @@ class MultiBypassVpnService : VpnService() {
                     separateProfiles = antiDpiConfig.separateProfiles,
                     port = ByeDpiController.DEFAULT_PORT
                 )
-                delay(400)
-                try {
-                    ByeDpiProxy.setDnsRedirectPort(0)
-                } catch (_: Exception) {}
-
-                val routeAll = repository.routeAllApps.value
-                val allowedApps = repository.routedApps.value
-
-                val builder = Builder().apply {
-                    setSession(getString(R.string.app_name))
-                    setConfigureIntent(
-                        PendingIntent.getActivity(
-                            this@MultiBypassVpnService,
-                            0,
-                            Intent(this@MultiBypassVpnService, MainActivity::class.java),
-                            PendingIntent.FLAG_IMMUTABLE
-                        )
-                    )
-                    addAddress("10.10.10.10", 32)
-                    setMtu(1500)
-                    setupRoutesWithLanBypass(this)
-                    // Virtual DNS address routed into Socks5Dispatcher SmartHosts relay
-                    addDnsServer("10.10.10.53")
-
-                    allowBypass()
-                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
-                        setMetered(false)
-                    }
-
-                    // Split-tunnel routing: If specific apps are selected and global mode is disabled, isolate them.
-                    // All other apps bypass the VPN at the OS kernel level.
-                    if (!routeAll && allowedApps.isNotEmpty()) {
-                        for (pkg in allowedApps) {
-                            try {
-                                addAllowedApplication(pkg)
-                            } catch (e: Exception) {
-                                Log.w(TAG, "Cannot add allowed app: $pkg", e)
-                            }
-                        }
-                    } else {
-                        // Global mode: exclude self to avoid VPN loops
-                        try {
-                            addDisallowedApplication(packageName)
-                        } catch (e: Exception) {
-                            Log.w(TAG, "Cannot add disallowed app: $packageName", e)
-                        }
-                    }
-                }
-
-                val fd = builder.establish() ?: throw IllegalStateException("VPN establish() failed")
-                tunFd = fd
-
-                // 4. Start Socks5Dispatcher to route DNS to SmartHosts and TCP to ByeByeDPI
-                Socks5Dispatcher.start(
+                delay(300)
+                try { ByeDpiProxy.setDnsRedirectPort(0) } catch (_: Exception) {}
+                operaOk = OperaProxyController.start(
                     context = applicationContext,
-                    listenPort = Socks5Dispatcher.DEFAULT_PORT,
-                    downstreamPort = ByeDpiController.DEFAULT_PORT
+                    config = operaConfig,
+                    upstreamSocksPort = ByeDpiController.DEFAULT_PORT
                 )
-
-                // 5. Create hev-socks5-tunnel config pointing to Socks5Dispatcher
-                val tunConfig = buildString {
-                    appendLine("tunnel:")
-                    appendLine("  mtu: 1500")
-                    appendLine("misc:")
-                    appendLine("  task-stack-size: 81920")
-                    appendLine("socks5:")
-                    appendLine("  address: 127.0.0.1")
-                    appendLine("  port: ${Socks5Dispatcher.DEFAULT_PORT}")
-                    appendLine("  udp: udp")
-                }
-
-                val configFile = File.createTempFile("hev_tun", ".yml", cacheDir).apply {
-                    writeText(tunConfig)
-                }
-
-                val started = TProxyService.TProxyStartService(configFile.absolutePath, fd.fd)
-                if (!started) {
-                    Log.w(TAG, "hev-socks5-tunnel start returned false, tunnel may already be active")
-                }
-
-                // 5. Register dynamic underlying network tracking (Wi-Fi <-> LTE seamless migration)
-                registerNetworkTracking()
-
-                _vpnStatus.value = VpnStatus.CONNECTED
-                Log.i(TAG, "MultiBypass VPN connected successfully (SmartHosts active)")
-                ServiceWatchdog.triggerCheck(1000)
-
-            } catch (e: Exception) {
-                Log.e(TAG, "Failed to start VPN service", e)
-                _vpnStatus.value = VpnStatus.FAILED
-                stopVpn()
             }
+            if (!operaOk) {
+                Log.w(TAG, "Opera Proxy unavailable; falling back to ByeByeDPI")
+                ByeDpiController.ensureHostsFile(applicationContext)
+                ByeDpiController.start(
+                    strategy = antiDpiConfig.strategy,
+                    instagramStrategy = antiDpiConfig.instagramStrategy,
+                    separateProfiles = antiDpiConfig.separateProfiles,
+                    port = ByeDpiController.DEFAULT_PORT
+                )
+                delay(300)
+                try { ByeDpiProxy.setDnsRedirectPort(0) } catch (_: Exception) {}
+            } else if (!operaConfig.fallbackViaByeDpi) {
+                ByeDpiController.stop()
+            }
+        } else {
+            OperaProxyController.stop()
+            ByeDpiController.ensureHostsFile(applicationContext)
+            ByeDpiController.start(
+                strategy = antiDpiConfig.strategy,
+                instagramStrategy = antiDpiConfig.instagramStrategy,
+                separateProfiles = antiDpiConfig.separateProfiles,
+                port = ByeDpiController.DEFAULT_PORT
+            )
+            delay(400)
+            try { ByeDpiProxy.setDnsRedirectPort(0) } catch (_: Exception) {}
         }
+
+        if (tgConfig.enabled && (engine == TunnelEngine.BYEDPI || !OperaProxyController.isAlive())) {
+            NativeTgProxy.startTransparentSocks(
+                context = applicationContext,
+                port = tgConfig.port
+            )
+        } else {
+            NativeTgProxy.stopTransparentSocks()
+        }
+    }
+
+    private suspend fun startVpnLocked() {
+        try {
+            val repository = SettingsRepository.getInstance(applicationContext)
+            startEnginesLocked(repository)
+
+            val routeAll = repository.routeAllApps.value
+            val allowedApps = repository.routedApps.value
+            val tgEnabled = repository.tgConfig.value.enabled
+
+            val effectiveAllowedApps = if (!routeAll) {
+                val installedTg = if (tgEnabled) {
+                    TELEGRAM_PACKAGES.filter { pkg ->
+                        try {
+                            packageManager.getPackageInfo(pkg, 0)
+                            true
+                        } catch (_: Exception) {
+                            false
+                        }
+                    }
+                } else {
+                    emptyList()
+                }
+                (allowedApps + installedTg).filter { it != packageName }.distinct()
+            } else {
+                emptyList()
+            }
+
+            val builder = Builder().apply {
+                setSession(getString(R.string.app_name))
+                setConfigureIntent(
+                    PendingIntent.getActivity(
+                        this@MultiBypassVpnService,
+                        0,
+                        Intent(this@MultiBypassVpnService, MainActivity::class.java),
+                        PendingIntent.FLAG_IMMUTABLE
+                    )
+                )
+                addAddress("10.10.10.10", 32)
+                setMtu(1500)
+                setupRoutesWithLanBypass(this)
+                addDnsServer("10.10.10.53")
+
+                allowBypass()
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                    setMetered(false)
+                }
+
+                if (!routeAll && effectiveAllowedApps.isNotEmpty()) {
+                    for (pkg in effectiveAllowedApps) {
+                        try {
+                            addAllowedApplication(pkg)
+                        } catch (e: Exception) {
+                            Log.w(TAG, "Cannot add allowed app: $pkg", e)
+                        }
+                    }
+                } else {
+                    try {
+                        addDisallowedApplication(packageName)
+                    } catch (e: Exception) {
+                        Log.w(TAG, "Cannot add disallowed app: $packageName", e)
+                    }
+                }
+            }
+
+            val fd = builder.establish() ?: throw IllegalStateException("VPN establish() failed")
+            tunFd = fd
+
+            Socks5Dispatcher.start(
+                context = applicationContext,
+                listenPort = Socks5Dispatcher.DEFAULT_PORT,
+                downstreamPort = ByeDpiController.DEFAULT_PORT
+            )
+
+            val tunConfig = buildString {
+                appendLine("tunnel:")
+                appendLine("  mtu: 1500")
+                appendLine("misc:")
+                appendLine("  task-stack-size: 81920")
+                appendLine("socks5:")
+                appendLine("  address: 127.0.0.1")
+                appendLine("  port: ${Socks5Dispatcher.DEFAULT_PORT}")
+                appendLine("  udp: udp")
+            }
+
+            val configFile = File.createTempFile("hev_tun", ".yml", cacheDir).apply {
+                writeText(tunConfig)
+            }
+
+            val started = TProxyService.TProxyStartService(configFile.absolutePath, fd.fd)
+            if (!started) {
+                Log.w(TAG, "hev-socks5-tunnel start returned false, tunnel may already be active")
+            }
+
+            registerNetworkTracking()
+
+            _vpnStatus.value = VpnStatus.CONNECTED
+            Log.i(TAG, "MultiBypass VPN connected (${repository.tunnelEngine.value}, tg=${tgEnabled})")
+            ServiceWatchdog.triggerCheck(1000)
+        } catch (e: Exception) {
+            Log.e(TAG, "Failed to start VPN service", e)
+            _vpnStatus.value = VpnStatus.FAILED
+            stopTunnelLocked()
+            stopForeground(STOP_FOREGROUND_REMOVE)
+            stopSelf()
+        }
+    }
+
+    private suspend fun stopTunnelLocked() {
+        unregisterNetworkTracking()
+
+        try { TProxyService.TProxyStopService() } catch (e: Exception) {
+            Log.e(TAG, "Error stopping TProxy", e)
+        }
+        delay(100)
+        try { Socks5Dispatcher.stop() } catch (e: Exception) {
+            Log.e(TAG, "Error stopping Socks5Dispatcher", e)
+        }
+        try { tunFd?.close() } catch (_: Exception) {}
+        tunFd = null
+
+        try { OperaProxyController.stop() } catch (e: Exception) {
+            Log.e(TAG, "Error stopping Opera Proxy", e)
+        }
+        try { NativeTgProxy.stopTransparentSocks() } catch (e: Exception) {
+            Log.e(TAG, "Error stopping transparent TG SOCKS5", e)
+        }
+        try { ByeDpiController.stop() } catch (e: Exception) {
+            Log.e(TAG, "Error stopping ByeDPI", e)
+        }
+        try { ByeDpiProxy.setDnsRedirectPort(0) } catch (_: Exception) {}
     }
 
     private fun stopVpn() {
@@ -245,37 +345,7 @@ class MultiBypassVpnService : VpnService() {
 
         serviceScope.launch {
             vpnMutex.withLock {
-                unregisterNetworkTracking()
-
-                try {
-                    TProxyService.TProxyStopService()
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error stopping TProxy", e)
-                }
-
-                delay(100)
-
-                try {
-                    Socks5Dispatcher.stop()
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error stopping Socks5Dispatcher", e)
-                }
-
-                try {
-                    tunFd?.close()
-                } catch (_: Exception) {}
-                tunFd = null
-
-                try {
-                    ByeDpiController.stop()
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error stopping ByeDPI", e)
-                }
-
-                try {
-                    ByeDpiProxy.setDnsRedirectPort(0)
-                } catch (_: Exception) {}
-
+                stopTunnelLocked()
                 stopForeground(STOP_FOREGROUND_REMOVE)
                 stopSelf()
             }
@@ -288,29 +358,12 @@ class MultiBypassVpnService : VpnService() {
                 startVpn()
                 return@launch
             }
-            Log.i(TAG, "Reconnecting MultiBypass VPN internal sockets...")
+            Log.i(TAG, "Reconnecting MultiBypass VPN engines & TUN...")
+            _vpnStatus.value = VpnStatus.CONNECTING
             vpnMutex.withLock {
-                try {
-                    val repository = SettingsRepository.getInstance(applicationContext)
-                    val antiDpiConfig = repository.antiDpiConfig.value
-                    ByeDpiController.stop()
-                    delay(250)
-                    ByeDpiController.ensureHostsFile(applicationContext)
-                    ByeDpiController.start(
-                        strategy = antiDpiConfig.strategy,
-                        instagramStrategy = antiDpiConfig.instagramStrategy,
-                        separateProfiles = antiDpiConfig.separateProfiles,
-                        port = ByeDpiController.DEFAULT_PORT
-                    )
-                    delay(250)
-                    try {
-                        ByeDpiProxy.setDnsRedirectPort(0)
-                    } catch (_: Exception) {}
-                    ServiceWatchdog.triggerCheck(500)
-                    Log.i(TAG, "MultiBypass VPN internal sockets reconnected successfully")
-                } catch (e: Exception) {
-                    Log.e(TAG, "Error during VPN soft reconnect: ${e.message}", e)
-                }
+                stopTunnelLocked()
+                delay(200)
+                startVpnLocked()
             }
         }
     }

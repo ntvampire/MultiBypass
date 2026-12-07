@@ -24,12 +24,13 @@ import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.multibypass.app.core.operaproxy.OperaProxyController
 import com.multibypass.app.core.smarthosts.SmartHostsManager
-import com.multibypass.app.core.tgproxy.TelegramProxyController
-import com.multibypass.app.core.tgproxy.TelegramProxyService
+import com.multibypass.app.core.tgproxy.NativeTgProxy
 import com.multibypass.app.core.updater.AppUpdateManager
 import com.multibypass.app.core.updater.UpdateInfo
 import com.multibypass.app.core.vpn.MultiBypassVpnService
+import com.multibypass.app.data.model.TunnelEngine
 import com.multibypass.app.data.model.VpnStatus
 import com.multibypass.app.data.repository.SettingsRepository
 import com.multibypass.app.ui.theme.*
@@ -46,20 +47,27 @@ fun MainScreen(
     val repository = remember { SettingsRepository.getInstance(context) }
 
     val vpnStatus by MultiBypassVpnService.vpnStatus.collectAsState()
-    val isTgProxyRunning by TelegramProxyService.isRunning.collectAsState()
+    val isOperaRunning by OperaProxyController.isRunning.collectAsState()
+    val operaError by OperaProxyController.lastError.collectAsState()
+    val isTransparentTgRunning by NativeTgProxy.isTransparentRunning.collectAsState()
+    val downloadProgress by AppUpdateManager.downloadProgress.collectAsState()
 
     val smartHostsConfig by repository.smartHostsConfig.collectAsState()
     val smartHostsCount by SmartHostsManager.domainCount.collectAsState()
     val antiDpiConfig by repository.antiDpiConfig.collectAsState()
     val tgConfig by repository.tgConfig.collectAsState()
+    val tunnelEngine by repository.tunnelEngine.collectAsState()
+    val operaConfig by repository.operaConfig.collectAsState()
 
     var showDiagnosticsDialog by remember { mutableStateOf(false) }
-    var migrationUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var availableUpdate by remember { mutableStateOf<UpdateInfo?>(null) }
+    var showUpdateDialog by remember { mutableStateOf(false) }
 
     LaunchedEffect(Unit) {
         val info = AppUpdateManager.checkForUpdates()
-        if (info != null && info.isNewer && info.requiresCleanReinstall) {
-            migrationUpdate = info
+        if (info != null && info.isNewer) {
+            availableUpdate = info
+            showUpdateDialog = true
         }
     }
 
@@ -125,41 +133,73 @@ fun MainScreen(
         ) {
             Spacer(modifier = Modifier.height(16.dp))
 
-            migrationUpdate?.let { info ->
+            availableUpdate?.let { info ->
                 Card(
                     modifier = Modifier.fillMaxWidth(),
                     shape = RoundedCornerShape(14.dp),
                     colors = CardDefaults.cardColors(containerColor = DarkSurface),
-                    border = BorderStroke(1.dp, AccentOrange)
+                    border = BorderStroke(1.dp, if (info.requiresCleanReinstall) AccentOrange else AccentBlue)
                 ) {
                     Column(modifier = Modifier.padding(14.dp)) {
                         Text(
-                            text = "Доступна версия ${info.tagName} с новой подписью",
+                            text = if (info.requiresCleanReinstall) {
+                                "Доступна версия ${info.tagName} с новой подписью"
+                            } else {
+                                "Доступно обновление ${info.tagName}"
+                            },
                             style = MaterialTheme.typography.titleSmall,
                             fontWeight = FontWeight.Bold,
-                            color = AccentOrange
+                            color = if (info.requiresCleanReinstall) AccentOrange else AccentBlue
                         )
                         Spacer(modifier = Modifier.height(4.dp))
                         Text(
-                            text = "Актуальная версия требует переустановки начисто: удалите текущее приложение и установите новый APK.",
+                            text = if (info.requiresCleanReinstall) {
+                                "Актуальная версия требует переустановки начисто: удалите текущее приложение и установите новый APK."
+                            } else {
+                                "Нажмите, чтобы загрузить и установить актуальную сборку."
+                            },
                             style = MaterialTheme.typography.bodySmall,
                             color = TextSecondary
                         )
-                        Spacer(modifier = Modifier.height(10.dp))
-                        Button(
-                            onClick = {
-                                val targetUrl = info.releaseHtmlUrl.ifBlank { info.downloadUrl }
-                                if (targetUrl.isNotBlank()) {
-                                    try {
-                                        context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
-                                    } catch (_: Exception) {}
-                                }
-                            },
-                            modifier = Modifier.fillMaxWidth(),
-                            shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
-                        ) {
-                            Text("Скачать новую версию на GitHub", color = Color.Black, fontWeight = FontWeight.SemiBold)
+                        if (downloadProgress != null) {
+                            Spacer(modifier = Modifier.height(8.dp))
+                            LinearProgressIndicator(
+                                progress = { (downloadProgress ?: 0) / 100f },
+                                modifier = Modifier.fillMaxWidth()
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "Загрузка: $downloadProgress%",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = AccentBlue
+                            )
+                        } else {
+                            Spacer(modifier = Modifier.height(10.dp))
+                            Button(
+                                onClick = {
+                                    if (info.requiresCleanReinstall) {
+                                        val targetUrl = info.releaseHtmlUrl.ifBlank { info.downloadUrl }
+                                        if (targetUrl.isNotBlank()) {
+                                            try {
+                                                context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                            } catch (_: Exception) {}
+                                        }
+                                    } else {
+                                        AppUpdateManager.downloadAndInstallApk(context, info.downloadUrl)
+                                    }
+                                },
+                                modifier = Modifier.fillMaxWidth(),
+                                shape = RoundedCornerShape(10.dp),
+                                colors = ButtonDefaults.buttonColors(
+                                    containerColor = if (info.requiresCleanReinstall) AccentOrange else AccentBlue
+                                )
+                            ) {
+                                Text(
+                                    text = if (info.requiresCleanReinstall) "Скачать на GitHub" else "Обновить до ${info.tagName}",
+                                    color = if (info.requiresCleanReinstall) Color.Black else Color.White,
+                                    fontWeight = FontWeight.SemiBold
+                                )
+                            }
                         }
                     }
                 }
@@ -275,18 +315,18 @@ fun MainScreen(
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Pillar 2: Anti-DPI Card
+            // Pillar 2: Anti-DPI / Tunnel Engine Card
             Card(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clickable { onNavigateToAntiDpi() },
+                modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
                 colors = CardDefaults.cardColors(containerColor = DarkSurface),
                 border = CardDefaults.outlinedCardBorder().copy(brush = androidx.compose.ui.graphics.SolidColor(CardBorder))
             ) {
                 Column(modifier = Modifier.padding(16.dp)) {
                     Row(
-                        modifier = Modifier.fillMaxWidth(),
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .clickable(enabled = tunnelEngine == TunnelEngine.BYEDPI) { onNavigateToAntiDpi() },
                         horizontalArrangement = Arrangement.SpaceBetween,
                         verticalAlignment = Alignment.CenterVertically
                     ) {
@@ -294,35 +334,181 @@ fun MainScreen(
                             Icon(Icons.Default.Shield, contentDescription = null, tint = AccentOrange)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Обход DPI",
+                                text = "Обход DPI и туннель",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
                         }
-                        Icon(Icons.Default.ChevronRight, contentDescription = null, tint = TextSecondary)
+                        if (tunnelEngine == TunnelEngine.BYEDPI) {
+                            Icon(Icons.Default.ChevronRight, contentDescription = null, tint = TextSecondary)
+                        }
                     }
 
-                    Spacer(modifier = Modifier.height(8.dp))
+                    Spacer(modifier = Modifier.height(10.dp))
 
-                    Text(
-                        text = "Стратегия: ${antiDpiConfig.strategy}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = AccentOrange,
-                        maxLines = 1
-                    )
+                    // Switcher between ByeByeDPI and Opera Proxy
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp)
+                    ) {
+                        val isByeDpi = tunnelEngine == TunnelEngine.BYEDPI
+                        Button(
+                            onClick = {
+                                if (!isByeDpi) {
+                                    repository.setTunnelEngine(TunnelEngine.BYEDPI)
+                                    if (vpnStatus == VpnStatus.CONNECTED) {
+                                        MultiBypassVpnService.reconnect(context)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isByeDpi) AccentOrange else DarkSurfaceVariant,
+                                contentColor = if (isByeDpi) Color.Black else TextSecondary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            Text("ByeByeDPI", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        }
 
-                    Spacer(modifier = Modifier.height(4.dp))
-                    Text(
-                        text = "${antiDpiConfig.domains.size} адресов",
-                        style = MaterialTheme.typography.bodySmall,
-                        color = TextSecondary
-                    )
+                        val isOpera = tunnelEngine == TunnelEngine.OPERA_PROXY
+                        Button(
+                            onClick = {
+                                if (!isOpera) {
+                                    repository.setTunnelEngine(TunnelEngine.OPERA_PROXY)
+                                    if (vpnStatus == VpnStatus.CONNECTED) {
+                                        MultiBypassVpnService.reconnect(context)
+                                    }
+                                }
+                            },
+                            modifier = Modifier.weight(1f),
+                            shape = RoundedCornerShape(10.dp),
+                            colors = ButtonDefaults.buttonColors(
+                                containerColor = if (isOpera) AccentBlue else DarkSurfaceVariant,
+                                contentColor = if (isOpera) Color.White else TextSecondary
+                            ),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 8.dp)
+                        ) {
+                            Text("Opera Proxy", fontSize = 12.sp, fontWeight = FontWeight.SemiBold, maxLines = 1, softWrap = false)
+                        }
+                    }
+
+                    Spacer(modifier = Modifier.height(10.dp))
+
+                    if (tunnelEngine == TunnelEngine.BYEDPI) {
+                        Column(
+                            modifier = Modifier
+                                .fillMaxWidth()
+                                .clickable { onNavigateToAntiDpi() }
+                        ) {
+                            Text(
+                                text = "Стратегия: ${antiDpiConfig.strategy}",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = AccentOrange,
+                                maxLines = 1
+                            )
+                            Spacer(modifier = Modifier.height(4.dp))
+                            Text(
+                                text = "${antiDpiConfig.domains.size} адресов · Нажмите для настройки стратегий",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary
+                            )
+                        }
+                    } else {
+                        Text(
+                            text = when {
+                                vpnStatus != VpnStatus.CONNECTED -> "○ Готов к запуску (регион: ${operaConfig.country})"
+                                isOperaRunning -> "● Активен (регион: ${operaConfig.country})"
+                                !operaError.isNullOrBlank() -> "⚠ ${operaError}"
+                                else -> "○ Запуск резервного канала..."
+                            },
+                            style = MaterialTheme.typography.bodySmall,
+                            color = if (isOperaRunning) GreenPrimary else if (!operaError.isNullOrBlank()) AccentOrange else TextSecondary
+                        )
+                        Spacer(modifier = Modifier.height(8.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
+                        ) {
+                            listOf("EU" to "Европа", "AS" to "Азия", "AM" to "Америка").forEach { (code, label) ->
+                                val selected = operaConfig.country.equals(code, ignoreCase = true)
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!selected) {
+                                            repository.updateOperaConfig(operaConfig.copy(country = code))
+                                            if (vpnStatus == VpnStatus.CONNECTED) {
+                                                MultiBypassVpnService.reconnect(context)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, if (selected) AccentBlue else CardBorder),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 6.dp)
+                                ) {
+                                    Text(
+                                        text = "$code · $label",
+                                        fontSize = 11.sp,
+                                        color = if (selected) AccentBlue else TextSecondary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Row(
+                            modifier = Modifier.fillMaxWidth(),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp),
+                            verticalAlignment = Alignment.CenterVertically
+                        ) {
+                            Text(
+                                text = "SNI:",
+                                style = MaterialTheme.typography.bodySmall,
+                                color = TextSecondary,
+                                fontSize = 11.sp
+                            )
+                            listOf("" to "Стандарт", "cdn.yandex.net" to "yandex", "vk.com" to "vk.com").forEach { (sni, label) ->
+                                val selected = operaConfig.fakeSni.equals(sni, ignoreCase = true)
+                                OutlinedButton(
+                                    onClick = {
+                                        if (!selected) {
+                                            repository.updateOperaConfig(operaConfig.copy(fakeSni = sni))
+                                            if (vpnStatus == VpnStatus.CONNECTED) {
+                                                MultiBypassVpnService.reconnect(context)
+                                            }
+                                        }
+                                    },
+                                    modifier = Modifier.weight(1f),
+                                    shape = RoundedCornerShape(8.dp),
+                                    border = BorderStroke(1.dp, if (selected) GreenPrimary else CardBorder),
+                                    contentPadding = PaddingValues(horizontal = 4.dp, vertical = 4.dp)
+                                ) {
+                                    Text(
+                                        text = label,
+                                        fontSize = 11.sp,
+                                        color = if (selected) GreenPrimary else TextSecondary,
+                                        maxLines = 1,
+                                        softWrap = false
+                                    )
+                                }
+                            }
+                        }
+                        Spacer(modifier = Modifier.height(6.dp))
+                        Text(
+                            text = "SmartHosts (геоблок) и белый список РФ работают как раньше.",
+                            style = MaterialTheme.typography.bodySmall,
+                            color = TextSecondary,
+                            fontSize = 11.sp
+                        )
+                    }
                 }
             }
 
             Spacer(modifier = Modifier.height(12.dp))
 
-            // Telegram MTProto Proxy Card
+            // Transparent Telegram Card (zero-config inside VPN)
             Card(
                 modifier = Modifier.fillMaxWidth(),
                 shape = RoundedCornerShape(16.dp),
@@ -339,7 +525,7 @@ fun MainScreen(
                             Icon(Icons.Default.Send, contentDescription = null, tint = GreenPrimary)
                             Spacer(modifier = Modifier.width(8.dp))
                             Text(
-                                text = "Обход Telegram",
+                                text = "Telegram (прозрачный)",
                                 style = MaterialTheme.typography.titleMedium,
                                 fontWeight = FontWeight.Bold
                             )
@@ -348,10 +534,8 @@ fun MainScreen(
                             checked = tgConfig.enabled,
                             onCheckedChange = { isChecked ->
                                 repository.updateTgConfig(tgConfig.copy(enabled = isChecked))
-                                if (isChecked) {
-                                    TelegramProxyService.start(context)
-                                } else {
-                                    TelegramProxyService.stop(context)
+                                if (vpnStatus == VpnStatus.CONNECTED) {
+                                    MultiBypassVpnService.reconnect(context)
                                 }
                             }
                         )
@@ -359,28 +543,24 @@ fun MainScreen(
 
                     Spacer(modifier = Modifier.height(6.dp))
 
+                    val tgActive = tgConfig.enabled && vpnStatus == VpnStatus.CONNECTED &&
+                        ((tunnelEngine == TunnelEngine.OPERA_PROXY && isOperaRunning) || isTransparentTgRunning)
                     Text(
-                        text = if (isTgProxyRunning) "● Прокси активен на 127.0.0.1:${tgConfig.port}" else "○ Остановлен",
+                        text = when {
+                            !tgConfig.enabled -> "○ Отключен (прямой выход)"
+                            vpnStatus != VpnStatus.CONNECTED -> "● Включится автоматически с VPN"
+                            tunnelEngine == TunnelEngine.OPERA_PROXY && isOperaRunning ->
+                                "● Прозрачный режим через Opera Proxy (${operaConfig.country})"
+                            isTransparentTgRunning -> "● Прозрачный WS-туннель активен"
+                            else -> "○ Запуск прозрачного моста..."
+                        },
                         style = MaterialTheme.typography.bodyMedium,
-                        color = if (isTgProxyRunning) GreenPrimary else TextSecondary
+                        color = if (tgActive) GreenPrimary else TextSecondary
                     )
-
-                    Spacer(modifier = Modifier.height(10.dp))
-
-                    Button(
-                        onClick = { TelegramProxyController.openTelegramProxy(context, tgConfig.port) },
-                        modifier = Modifier.fillMaxWidth(),
-                        shape = RoundedCornerShape(10.dp),
-                        colors = ButtonDefaults.buttonColors(containerColor = AccentBlue)
-                    ) {
-                        Icon(Icons.Default.OpenInNew, contentDescription = null, modifier = Modifier.size(18.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text("Подключить в Telegram")
-                    }
 
                     Spacer(modifier = Modifier.height(8.dp))
                     Text(
-                        text = "Прокси работает локально на устройстве независимо от VPN. Нажмите кнопку один раз для активации в клиенте Telegram.",
+                        text = "Трафик Telegram перехватывается внутри VPN напрямую — в самом приложении Telegram прокси больше не нужен.",
                         style = MaterialTheme.typography.bodySmall,
                         color = TextSecondary,
                         fontSize = 11.sp
@@ -395,6 +575,56 @@ fun MainScreen(
     if (showDiagnosticsDialog) {
         com.multibypass.app.ui.components.DiagnosticsDialog(
             onDismissRequest = { showDiagnosticsDialog = false }
+        )
+    }
+
+    if (showUpdateDialog && availableUpdate != null) {
+        val info = availableUpdate!!
+        AlertDialog(
+            onDismissRequest = { showUpdateDialog = false },
+            title = {
+                Text(
+                    if (info.requiresCleanReinstall) "Требуется переустановка (${info.tagName})"
+                    else "Доступно обновление ${info.tagName}"
+                )
+            },
+            text = {
+                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    if (info.requiresCleanReinstall) {
+                        Text(
+                            text = "В версии ${info.tagName} обновлена подпись разработчика. Для перехода удалите текущую версию приложения и установите новый APK начисто.",
+                            style = MaterialTheme.typography.bodySmall,
+                            fontWeight = FontWeight.SemiBold,
+                            color = AccentOrange
+                        )
+                    }
+                    Text(info.releaseNotes, style = MaterialTheme.typography.bodySmall)
+                }
+            },
+            confirmButton = {
+                Button(
+                    onClick = {
+                        showUpdateDialog = false
+                        if (info.requiresCleanReinstall) {
+                            val targetUrl = info.releaseHtmlUrl.ifBlank { info.downloadUrl }
+                            if (targetUrl.isNotBlank()) {
+                                try {
+                                    context.startActivity(Intent(Intent.ACTION_VIEW, Uri.parse(targetUrl)))
+                                } catch (_: Exception) {}
+                            }
+                        } else {
+                            AppUpdateManager.downloadAndInstallApk(context, info.downloadUrl)
+                        }
+                    }
+                ) {
+                    Text(if (info.requiresCleanReinstall) "Открыть релиз" else "Скачать и установить")
+                }
+            },
+            dismissButton = {
+                TextButton(onClick = { showUpdateDialog = false }) {
+                    Text("Позже")
+                }
+            }
         )
     }
 }

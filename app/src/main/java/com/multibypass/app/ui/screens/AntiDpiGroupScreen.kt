@@ -162,9 +162,10 @@ fun AntiDpiGroupScreen(
                                 showStrategyDialog = true
                             },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
+                            shape = RoundedCornerShape(10.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
                         ) {
-                            Text("Пресеты YT", fontSize = 12.sp)
+                            Text("Пресеты YT", fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
                         OutlinedButton(
                             onClick = {
@@ -172,20 +173,22 @@ fun AntiDpiGroupScreen(
                                 showStrategyDialog = true
                             },
                             modifier = Modifier.weight(1f),
-                            shape = RoundedCornerShape(10.dp)
-                        ) {
-                            Text("Пресеты IG", fontSize = 12.sp)
-                        }
-                        Button(
-                            onClick = onNavigateToAutoStrategy,
-                            modifier = Modifier.weight(1.2f),
                             shape = RoundedCornerShape(10.dp),
-                            colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 10.dp)
                         ) {
-                            Icon(Icons.Default.AutoMode, contentDescription = null, modifier = Modifier.size(16.dp))
-                            Spacer(modifier = Modifier.width(4.dp))
-                            Text("Подбор", fontSize = 12.sp)
+                            Text("Пресеты IG", fontSize = 12.sp, maxLines = 1, softWrap = false)
                         }
+                    }
+                    Spacer(modifier = Modifier.height(8.dp))
+                    Button(
+                        onClick = onNavigateToAutoStrategy,
+                        modifier = Modifier.fillMaxWidth(),
+                        shape = RoundedCornerShape(10.dp),
+                        colors = ButtonDefaults.buttonColors(containerColor = AccentOrange)
+                    ) {
+                        Icon(Icons.Default.AutoMode, contentDescription = null, modifier = Modifier.size(16.dp))
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text("Автоподбор стратегий", fontSize = 13.sp, maxLines = 1, softWrap = false)
                     }
 
                     Spacer(modifier = Modifier.height(10.dp))
@@ -207,10 +210,12 @@ fun AntiDpiGroupScreen(
                     Column(modifier = Modifier.padding(16.dp)) {
                         Row(
                             modifier = Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
                             verticalAlignment = Alignment.CenterVertically
                         ) {
-                            Row(verticalAlignment = Alignment.CenterVertically) {
+                            Row(
+                                modifier = Modifier.weight(1f),
+                                verticalAlignment = Alignment.CenterVertically
+                            ) {
                                 CircularProgressIndicator(
                                     modifier = Modifier.size(20.dp),
                                     color = AccentOrange,
@@ -220,11 +225,22 @@ fun AntiDpiGroupScreen(
                                 Text(
                                     text = "Идет автоподбор в фоне...",
                                     style = MaterialTheme.typography.titleMedium,
-                                    fontWeight = FontWeight.SemiBold
+                                    fontWeight = FontWeight.SemiBold,
+                                    maxLines = 2
                                 )
                             }
-                            TextButton(onClick = onNavigateToAutoStrategy) {
-                                Text("Открыть", color = AccentOrange, fontWeight = FontWeight.Bold)
+                            Spacer(modifier = Modifier.width(8.dp))
+                            TextButton(
+                                onClick = onNavigateToAutoStrategy,
+                                contentPadding = PaddingValues(horizontal = 8.dp, vertical = 4.dp)
+                            ) {
+                                Text(
+                                    text = "Открыть",
+                                    color = AccentOrange,
+                                    fontWeight = FontWeight.Bold,
+                                    maxLines = 1,
+                                    softWrap = false
+                                )
                             }
                         }
                         Spacer(modifier = Modifier.height(6.dp))

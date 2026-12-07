@@ -14,6 +14,7 @@ pub struct TrackedStream {
     iv: Vec<u8>,
     processed: u64,
     stream: Aes256Ctr,
+    passthrough: bool,
 }
 
 impl TrackedStream {
@@ -24,16 +25,36 @@ impl TrackedStream {
             iv: iv.to_vec(),
             processed: 0,
             stream,
+            passthrough: false,
+        }
+    }
+
+    pub fn passthrough() -> TrackedStream {
+        let dummy_key = [0u8; 32];
+        let dummy_iv = [0u8; 16];
+        let stream = Aes256Ctr::new((&dummy_key).into(), (&dummy_iv).into());
+        TrackedStream {
+            key: Vec::new(),
+            iv: Vec::new(),
+            processed: 0,
+            stream,
+            passthrough: true,
         }
     }
 
     // XOR in place (dst == src в нашем использовании)
     pub fn xor(&mut self, data: &mut [u8]) {
+        if self.passthrough {
+            return;
+        }
         self.stream.apply_keystream(data);
         self.processed += data.len() as u64;
     }
 
     pub fn clone_state(&self) -> TrackedStream {
+        if self.passthrough {
+            return TrackedStream::passthrough();
+        }
         let mut clone_stream = Aes256Ctr::new(self.key.as_slice().into(), self.iv.as_slice().into());
         let mut dummy = [0u8; 16384];
         let mut rem = self.processed;
@@ -47,6 +68,7 @@ impl TrackedStream {
             iv: self.iv.clone(),
             processed: self.processed,
             stream: clone_stream,
+            passthrough: false,
         }
     }
 }

@@ -6,10 +6,11 @@ import android.net.NetworkCapabilities
 import android.os.Build
 import com.multibypass.app.BuildConfig
 import com.multibypass.app.core.byedpi.ByeDpiController
+import com.multibypass.app.core.operaproxy.OperaProxyController
 import com.multibypass.app.core.smarthosts.SmartHostsDnsRelay
 import com.multibypass.app.core.smarthosts.SmartHostsManager
-import com.multibypass.app.core.tgproxy.TelegramProxyService
 import com.multibypass.app.core.vpn.MultiBypassVpnService
+import com.multibypass.app.data.model.TunnelEngine
 import com.multibypass.app.data.model.VpnStatus
 import com.multibypass.app.data.repository.SettingsRepository
 import kotlinx.coroutines.Dispatchers
@@ -113,43 +114,50 @@ object NetworkDiagnostics {
         }
         steps.add(vpnStep)
 
-        // 2. ByeByeDPI Daemon Check
-        val byeDpiPort = ByeDpiController.DEFAULT_PORT
-        val byeDpiStart = System.currentTimeMillis()
-        val byeDpiListening = isTcpPortOpen("127.0.0.1", byeDpiPort, 1000)
-        val byeDpiTime = System.currentTimeMillis() - byeDpiStart
+        // 2. Active Tunnel Engine Daemon Check (ByeByeDPI or Opera Proxy)
+        val engine = repository.tunnelEngine.value
+        val operaConfig = repository.operaConfig.value
+        val activeEnginePort = if (engine == TunnelEngine.OPERA_PROXY) operaConfig.port else ByeDpiController.DEFAULT_PORT
+        val daemonName = if (engine == TunnelEngine.OPERA_PROXY) "Opera Proxy" else "Демон ByeByeDPI"
+        val daemonStart = System.currentTimeMillis()
+        val daemonListening = isTcpPortOpen("127.0.0.1", activeEnginePort, 1000)
+        val daemonTime = System.currentTimeMillis() - daemonStart
         steps.add(
-            if (byeDpiListening) {
+            if (daemonListening) {
                 DiagnosticStepResult(
-                    title = "Демон ByeByeDPI",
-                    description = "Слушает порт 127.0.0.1:$byeDpiPort",
+                    title = daemonName,
+                    description = "Слушает порт 127.0.0.1:$activeEnginePort",
                     status = DiagnosticStatus.SUCCESS,
-                    latencyMs = byeDpiTime,
-                    detail = "Стратегия: ${repository.antiDpiConfig.value.strategy}"
+                    latencyMs = daemonTime,
+                    detail = if (engine == TunnelEngine.OPERA_PROXY) {
+                        "Локация: ${operaConfig.country}${if (operaConfig.fakeSni.isNotBlank()) ", Fake SNI: ${operaConfig.fakeSni}" else ""}"
+                    } else {
+                        "Стратегия: ${repository.antiDpiConfig.value.strategy}"
+                    }
                 )
             } else {
                 DiagnosticStepResult(
-                    title = "Демон ByeByeDPI",
-                    description = "Порт $byeDpiPort недоступен",
+                    title = daemonName,
+                    description = "Порт $activeEnginePort недоступен",
                     status = if (vpnStatus == VpnStatus.CONNECTED) DiagnosticStatus.ERROR else DiagnosticStatus.WARNING,
-                    detail = if (vpnStatus == VpnStatus.CONNECTED) "Демон десинхронизации не отвечает" else "Запускается вместе с VPN"
+                    detail = if (vpnStatus == VpnStatus.CONNECTED) "Локальный движок не отвечает" else "Запускается вместе с VPN"
                 )
             }
         )
 
         // 3. Anti-DPI SOCKS5 HTTP Access (YouTube)
-        if (byeDpiListening) {
+        if (daemonListening) {
             val testHttpStart = System.currentTimeMillis()
-            val httpResult = testSocks5Http("127.0.0.1", byeDpiPort, "https://www.youtube.com/generate_204", 6000)
+            val httpResult = testSocks5Http("127.0.0.1", activeEnginePort, "https://www.youtube.com/generate_204", 6000)
             val httpTime = System.currentTimeMillis() - testHttpStart
             steps.add(
                 if (httpResult) {
                     DiagnosticStepResult(
-                        title = "YouTube (Анти-DPI)",
+                        title = "YouTube (${if (engine == TunnelEngine.OPERA_PROXY) "Opera Proxy" else "Анти-DPI"})",
                         description = "Серверы YouTube отвечают за $httpTime мс",
                         status = DiagnosticStatus.SUCCESS,
                         latencyMs = httpTime,
-                        detail = "HTTP 204 OK — десинхронизация TCP успешна, видео и интерфейс доступны"
+                        detail = "HTTP 204 OK — доступ к YouTube работает"
                     )
                 } else {
                     DiagnosticStepResult(
@@ -224,7 +232,7 @@ object NetworkDiagnostics {
             }
         }
 
-        // 5. Telegram Proxy Check (Локальный MTProto прокси)
+        // 5. Transparent Telegram Bypass Check
         val tgConfig = repository.tgConfig.value
         if (!tgConfig.enabled) {
             steps.add(
@@ -235,24 +243,34 @@ object NetworkDiagnostics {
                     detail = "Трафик Telegram направляется напрямую через провайдера"
                 )
             )
+        } else if (engine == TunnelEngine.OPERA_PROXY && OperaProxyController.isAlive()) {
+            val isOperaListening = isTcpPortOpen("127.0.0.1", operaConfig.port, 1000)
+            steps.add(
+                DiagnosticStepResult(
+                    title = "Прозрачный Telegram",
+                    description = if (isOperaListening) "Маршрутизация через Opera Proxy (${operaConfig.country})" else "Opera Proxy не отвечает",
+                    status = if (isOperaListening) DiagnosticStatus.SUCCESS else DiagnosticStatus.ERROR,
+                    detail = "Без настройки прокси в самом Telegram"
+                )
+            )
         } else {
             val isProxyListening = isTcpPortOpen("127.0.0.1", tgConfig.port, 1000)
             if (isProxyListening) {
                 steps.add(
                     DiagnosticStepResult(
-                        title = "Обход Telegram",
-                        description = "Локальный MTProto прокси активен (127.0.0.1:${tgConfig.port})",
+                        title = "Прозрачный Telegram",
+                        description = "Прозрачный WS-туннель активен (127.0.0.1:${tgConfig.port})",
                         status = DiagnosticStatus.SUCCESS,
-                        detail = "Клиент подключается локально независимо от VPN"
+                        detail = "Трафик Telegram перехватывается внутри VPN без настроек в клиенте"
                     )
                 )
             } else {
                 steps.add(
                     DiagnosticStepResult(
-                        title = "Обход Telegram",
-                        description = "Служба прокси остановлена",
-                        status = DiagnosticStatus.ERROR,
-                        detail = "Локальный порт 127.0.0.1:${tgConfig.port} не отвечает"
+                        title = "Прозрачный Telegram",
+                        description = if (vpnStatus == VpnStatus.CONNECTED) "Локальный SOCKS5-мост не отвечает" else "Запускается вместе с VPN",
+                        status = if (vpnStatus == VpnStatus.CONNECTED) DiagnosticStatus.ERROR else DiagnosticStatus.WARNING,
+                        detail = "Локальный порт 127.0.0.1:${tgConfig.port}"
                     )
                 )
             }
@@ -288,10 +306,12 @@ object NetworkDiagnostics {
 
 
         val antiDpiConfig = repository.antiDpiConfig.value
-        val antiDpiSummary = if (antiDpiConfig.separateProfiles) {
-            "YT='${antiDpiConfig.strategy}', Meta='${antiDpiConfig.instagramStrategy}' (раздельные профили)"
+        val antiDpiSummary = if (engine == TunnelEngine.OPERA_PROXY) {
+            "Opera Proxy (country=${operaConfig.country}, fakeSni='${operaConfig.fakeSni}')"
+        } else if (antiDpiConfig.separateProfiles) {
+            "ByeByeDPI YT='${antiDpiConfig.strategy}', Meta='${antiDpiConfig.instagramStrategy}' (раздельные профили)"
         } else {
-            "'${antiDpiConfig.strategy}' (единый профиль)"
+            "ByeByeDPI '${antiDpiConfig.strategy}' (единый профиль)"
         }
         val smartHostsSummary = if (smartHostsConfig.enabled) {
             "вкл (доменов в базе: ${SmartHostsManager.domainCount.value})"
@@ -299,7 +319,8 @@ object NetworkDiagnostics {
             "выкл"
         }
         val tgProxySummary = if (tgConfig.enabled) {
-            "вкл (127.0.0.1:${tgConfig.port})"
+            if (engine == TunnelEngine.OPERA_PROXY) "вкл (прозрачный через Opera Proxy)"
+            else "вкл (прозрачный WS 127.0.0.1:${tgConfig.port})"
         } else {
             "выкл"
         }
