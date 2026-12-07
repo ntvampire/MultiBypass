@@ -5,9 +5,15 @@ import com.multibypass.app.core.diagnostics.DiagnosticStatus
 import com.multibypass.app.core.diagnostics.DiagnosticStepResult
 import com.multibypass.app.core.diagnostics.DiagnosticsReport
 import com.multibypass.app.core.lists.ListUpdateManager
+import com.multibypass.app.core.operaproxy.OperaProxyController
+import com.multibypass.app.core.smarthosts.SmartHostsManager
+import com.multibypass.app.core.tgproxy.TelegramIpRanges
 import com.multibypass.app.core.updater.AppUpdateManager
 import com.multibypass.app.data.model.CORE_ANTIDPI_ROOT_DOMAINS
 import com.multibypass.app.data.model.META_ANTIDPI_ROOT_DOMAINS
+import com.multibypass.app.data.model.OperaProxyConfig
+import com.multibypass.app.data.model.TelegramBypassConfig
+import com.multibypass.app.data.model.TunnelEngine
 import org.junit.Assert.*
 import org.junit.Test
 
@@ -118,5 +124,56 @@ class CoreLogicTest {
         assertTrue(text.contains("SmartHosts: вкл (доменов в базе: 1180)"))
         assertTrue(text.contains("Telegram Proxy: вкл (127.0.0.1:1443)"))
         assertTrue(text.contains("Задержка: 42 мс"))
+    }
+
+    @Test
+    fun testTelegramIpRangesDetection() {
+        assertTrue(TelegramIpRanges.isTelegramIp("149.154.167.51"))
+        assertTrue(TelegramIpRanges.isTelegramIp("149.154.175.50"))
+        assertTrue(TelegramIpRanges.isTelegramIp("91.108.56.130"))
+        assertTrue(TelegramIpRanges.isTelegramIp("95.161.76.100"))
+        assertTrue(TelegramIpRanges.isTelegramIp("185.76.151.10"))
+        assertTrue(TelegramIpRanges.isTelegramIp("2001:67c:4e8:f002::a"))
+        assertFalse(TelegramIpRanges.isTelegramIp("8.8.8.8"))
+        assertFalse(TelegramIpRanges.isTelegramIp("1.1.1.1"))
+        assertFalse(TelegramIpRanges.isTelegramIp("192.168.1.1"))
+    }
+
+    @Test
+    fun testSmartHostsRelayIpPreservationLookup() {
+        SmartHostsManager.clear()
+        val count = SmartHostsManager.loadFromLines(
+            listOf(
+                "5.175.161.3 chatgpt.com openai.com",
+                "194.87.10.20 gemini.google.com"
+            )
+        )
+        assertEquals(3, count)
+        assertTrue(SmartHostsManager.isSmartHostIp("5.175.161.3"))
+        assertTrue(SmartHostsManager.isSmartHostIp("194.87.10.20"))
+        assertFalse(SmartHostsManager.isSmartHostIp("149.154.167.51"))
+        SmartHostsManager.clear()
+        assertFalse(SmartHostsManager.isSmartHostIp("5.175.161.3"))
+    }
+
+    @Test
+    fun testOperaProxyBuildArgsAndDefaults() {
+        val cfg = OperaProxyConfig(country = "AS", port = 1081, fakeSni = "cdn.yandex.net")
+        val args = OperaProxyController.buildArgs(
+            binaryPath = "/data/app/liboperaproxy.so",
+            config = cfg,
+            upstreamSocksPort = 1080
+        )
+        assertEquals("/data/app/liboperaproxy.so", args.first())
+        assertTrue(args.contains("-socks-mode"))
+        assertTrue(args.contains("127.0.0.1:1081"))
+        assertTrue(args.contains("AS"))
+        assertTrue(args.contains("-fake-SNI"))
+        assertTrue(args.contains("cdn.yandex.net"))
+        assertTrue(args.contains("-proxy"))
+        assertTrue(args.contains("socks5://127.0.0.1:1080"))
+        assertTrue(args.contains("-proxy-bypass"))
+        assertEquals(TunnelEngine.BYEDPI.name, TunnelEngine.BYEDPI.toString())
+        assertEquals(1444, TelegramBypassConfig().port)
     }
 }

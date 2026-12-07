@@ -67,11 +67,21 @@ data class AntiDpiGroupConfig(
     val appPackages: List<String> = emptyList()
 )
 
-data class TelegramProxyConfig(
+enum class TunnelEngine(val displayName: String) {
+    BYEDPI("ByeByeDPI"),
+    OPERA_PROXY("Opera Proxy")
+}
+
+data class OperaProxyConfig(
+    val country: String = "EU",
+    val port: Int = 1081,
+    val fakeSni: String = "",
+    val fallbackViaByeDpi: Boolean = true
+)
+
+data class TelegramBypassConfig(
     val enabled: Boolean = true,
-    val port: Int = 1443,
-    val secret: String = "",
-    val autoStartWithVpn: Boolean = true
+    val port: Int = 1444
 )
 
 enum class VpnStatus {
@@ -161,5 +171,20 @@ val CORE_ANTIDPI_ROOT_DOMAINS = setOf(
     "twimg.com",
     "t.co"
 ) + META_ANTIDPI_ROOT_DOMAINS
+
+val TELEGRAM_PACKAGES = setOf(
+    "org.telegram.messenger",
+    "org.telegram.messenger.beta",
+    "org.telegram.messenger.web",
+    "org.telegram.plus",
+    "org.telegram.BifToGram",
+    "uz.unnarsx.cherrygram",
+    "it.belloworld.mercurygram",
+    "tw.nekomimi.nekogram",
+    "xyz.nextalone.nagram",
+    "nekox.messenger",
+    "com.iMe.android",
+    "org.thunderdog.challegram"
+)
 
 val POPULAR_PACKAGES = GEOBLOCK_PACKAGES + ANTIDPI_PACKAGES

@@ -2,6 +2,7 @@ pub mod cfproxy;
 pub mod config;
 pub mod crypto;
 pub mod proxy;
+pub mod socks;
 pub mod ws;
 pub mod balancer;
 
@@ -9,6 +10,7 @@ use config::*;
 use once_cell::sync::OnceCell;
 use parking_lot::Mutex;
 use proxy::{parse_cidr_pool, run_proxy, WsPool};
+use socks::run_socks_proxy;
 use std::collections::HashMap;
 use std::ffi::{CStr, CString};
 use std::os::raw::{c_char, c_int};
@@ -27,9 +29,14 @@ struct ProxyState {
 }
 
 static STATE: OnceCell<Mutex<Option<ProxyState>>> = OnceCell::new();
+static SOCKS_STATE: OnceCell<Mutex<Option<ProxyState>>> = OnceCell::new();
 
 fn state_cell() -> &'static Mutex<Option<ProxyState>> {
     STATE.get_or_init(|| Mutex::new(None))
+}
+
+fn socks_state_cell() -> &'static Mutex<Option<ProxyState>> {
+    SOCKS_STATE.get_or_init(|| Mutex::new(None))
 }
 
 fn runtime() -> &'static Runtime {
@@ -174,6 +181,109 @@ pub extern "C" fn StopProxy() -> c_int {
     cfproxy::clear_cfproxy_429_cooldowns();
 
     linfo!("StopProxy: exit");
+    0
+}
+
+/// Starts the transparent Telegram SOCKS5 listener (no MTProxy secret required in Telegram).
+///
+/// # Safety
+/// `c_host` and `c_dc_ips` must be valid NUL-terminated C strings or null.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn StartSocksProxy(
+    c_host: *const c_char,
+    port: c_int,
+    c_dc_ips: *const c_char,
+    verbose: c_int,
+) -> c_int {
+    let cell = socks_state_cell();
+    let mut guard = cell.lock();
+
+    if guard.is_some() {
+        return -1;
+    }
+
+    let host = cstr_to_string(c_host);
+    let go_port = port as u16;
+    let dc_ips_str = cstr_to_string(c_dc_ips);
+    let is_verbose = verbose != 0;
+
+    init_logging(is_verbose);
+    cfproxy::clear_cfproxy_429_cooldowns();
+    cfproxy::init_cfproxy_domains();
+
+    let dc_opt_map: HashMap<i32, String> = parse_cidr_pool(&dc_ips_str);
+
+    let rt = runtime();
+    let cancel_tasks = CancellationToken::new();
+    let pool = Arc::new(WsPool::new(cancel_tasks.clone()));
+
+    let (tx, rx) = std::sync::mpsc::channel::<Result<(), String>>();
+    let pool_task = pool.clone();
+    let host_task = host.clone();
+    let map_task = dc_opt_map.clone();
+    let cancel_root = cancel_tasks.clone();
+
+    let handle = rt.spawn(async move {
+        let addr = format!("{}:{}", host_task, go_port);
+        match tokio::net::TcpListener::bind(&addr).await {
+            Ok(listener) => {
+                let _ = tx.send(Ok(()));
+                if let Err(e) =
+                    run_socks_proxy(pool_task, host_task, go_port, map_task, cancel_root, listener)
+                        .await
+                {
+                    lerror!("socks listen on {}: {}", addr, e);
+                }
+            }
+            Err(e) => {
+                let _ = tx.send(Err(format!("socks listen on {}: {}", addr, e)));
+            }
+        }
+    });
+
+    match rx.recv() {
+        Ok(Ok(())) => {}
+        Ok(Err(_)) | Err(_) => {
+            handle.abort();
+            return -3;
+        }
+    }
+
+    *guard = Some(ProxyState {
+        pool,
+        handle,
+        cancel_tasks,
+    });
+
+    0
+}
+
+#[unsafe(no_mangle)]
+pub extern "C" fn StopSocksProxy() -> c_int {
+    let cell = socks_state_cell();
+    let mut guard = cell.lock();
+
+    let state = match guard.take() {
+        Some(s) => s,
+        None => return -1,
+    };
+
+    linfo!("StopSocksProxy: cancelling all tasks");
+    state.cancel_tasks.cancel();
+
+    let rt = runtime();
+    let pool = state.pool.clone();
+    let handle = state.handle;
+    rt.block_on(async move {
+        let _ = tokio::time::timeout(std::time::Duration::from_secs(2), handle).await;
+        pool.close_all().await;
+    });
+
+    WS_BLACKLIST.write().clear();
+    DC_FAIL_UNTIL.write().clear();
+    cfproxy::clear_cfproxy_429_cooldowns();
+
+    linfo!("StopSocksProxy: exit");
     0
 }
 

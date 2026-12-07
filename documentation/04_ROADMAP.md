@@ -50,6 +50,16 @@
 | ✅ Выполнено | **Исправление DoH `/resolve` и `WHOLE -> HelloSplit` TLS в Rust** | Исправлены URL DoH (`dns.google/resolve`, `dns.adguard-dns.com/resolve`), обновлён приоритетный пул живых CF-доменов (`notelega.co.uk`, `pclead.co.uk` и др.), включён режим «сначала целый `ClientHello` (для `188.114.*`), затем `HelloSplit` fallback», ускорен прямой DC fail-fast (`1.5s`). |
 | ✅ Выполнено | **Синхронизация JNI `jniStartProxy` / `jniForceClose` и `CarMode`** | В `native-lib.c` и `ByeDpiController.kt` устранён race-condition между остановкой и запуском `ciadpi` при 50 перезапусках, добавлен `android:configChanges` для `uiMode`/Bluetooth, сохранение прогресса каждые 5 стратегий и таймаут `16s` в `PresetStrategies.kt`. |
 
+---
+
+## 4.6. Релиз `v5.0.0` — Прозрачный Telegram, Opera Proxy и UX-улучшения
+
+| Статус | Задача | Описание |
+| :--- | :--- | :--- |
+| ✅ Выполнено | **Прозрачный режим Telegram (`Zero-Config`)** | Удалены `TelegramProxyService`, плитка и ручная привязка `tg://proxy` (`:1443`). В `src-rust/socks.rs` добавлен прозрачный SOCKS5-вход `StartSocksProxy` (`:1444`, порт `tg-ws-proxy-rs`), `Socks5Dispatcher` и `MultiBypassVpnService` автоматически перехватывают `TELEGRAM_PACKAGES` / подсети Telegram DC/CDN. |
+| ✅ Выполнено | **Интеграция `Alexey71/opera-proxy` (`liboperaproxy.so`)** | Сборка Go-бинарника для `arm64-v8a`/`armeabi-v7a` в CI, `OperaProxyController`, переключатель `ByeByeDPI` / `Opera Proxy` на `MainScreen`, выбор локации (`EU`/`AS`/`AM`) и `-fake-SNI`, прямое сохранение IP релеев `SmartHosts` и авторезервирование поверх ByeDPI. |
+| ✅ Выполнено | **Автообновление при запуске и фикс UI** | Автопроверка обновлений при открытии `MainScreen` (диалог + карточка), исправлен перенос текста в кнопках (`Пресеты YT`/`IG`, `Автоподбор стратегий`) и карточке фонового подбора (`Открыть`) на `AntiDpiGroupScreen.kt`. |
+
 ### Архитектурные инварианты (не нарушать)
 - Не пропускать российские сервисы, банки, `4pda.*`, `apis.google.com` и `suggestqueries.google.com` через SNI-релеи или десинхронизацию.
 - Не добавлять `com.google.android.gms` в автовыборку приложений и держать `routeAllApps = false` по умолчанию.

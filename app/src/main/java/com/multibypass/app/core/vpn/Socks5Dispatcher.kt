@@ -2,7 +2,13 @@ package com.multibypass.app.core.vpn
 
 import android.content.Context
 import android.util.Log
+import com.multibypass.app.core.byedpi.ByeDpiController
+import com.multibypass.app.core.operaproxy.OperaProxyController
 import com.multibypass.app.core.smarthosts.SmartHostsDnsRelay
+import com.multibypass.app.core.smarthosts.SmartHostsManager
+import com.multibypass.app.core.tgproxy.TelegramIpRanges
+import com.multibypass.app.data.model.TunnelEngine
+import com.multibypass.app.data.repository.SettingsRepository
 import kotlinx.coroutines.*
 import java.io.InputStream
 import java.io.OutputStream
@@ -183,8 +189,7 @@ object Socks5Dispatcher {
             val p1 = cIn.read()
             val p2 = cIn.read()
 
-            // Все TCP-соединения передаются в downstream (ByeByeDPI)
-            forwardToDownstream(client, atyp, rawAddrBytes, p1.toByte(), p2.toByte(), downstreamPort)
+            routeTcpConnection(context, client, atyp, rawAddrBytes, p1.toByte(), p2.toByte(), downstreamPort)
 
         } catch (e: Exception) {
             try { client.close() } catch (_: Exception) {}
@@ -359,6 +364,92 @@ object Socks5Dispatcher {
         }
     }
 
+    private suspend fun routeTcpConnection(
+        context: Context,
+        client: Socket,
+        atyp: Int,
+        rawAddrBytes: ByteArray,
+        p1: Byte,
+        p2: Byte,
+        byeDpiPort: Int
+    ) {
+        val destHost = extractDestHost(atyp, rawAddrBytes)
+        val destPort = ((p1.toInt() and 0xFF) shl 8) or (p2.toInt() and 0xFF)
+        val repository = SettingsRepository.getInstance(context)
+        val engine = repository.tunnelEngine.value
+
+        // 1. Preserve SmartHosts SNI proxy routing directly in Opera Proxy mode
+        if (atyp == 0x01 &&
+            engine == TunnelEngine.OPERA_PROXY &&
+            repository.smartHostsConfig.value.enabled &&
+            destHost.isNotEmpty() &&
+            SmartHostsManager.isSmartHostIp(destHost)
+        ) {
+            forwardDirectTcp(client, destHost, destPort)
+            return
+        }
+
+        // 2. Transparent Telegram interception (no proxy configured in Telegram client)
+        val tgConfig = repository.tgConfig.value
+        if (tgConfig.enabled && (atyp == 0x01 || atyp == 0x04) && destHost.isNotEmpty() && TelegramIpRanges.isTelegramIp(destHost)) {
+            val targetPort = if (engine == TunnelEngine.OPERA_PROXY && OperaProxyController.isAlive()) {
+                repository.operaConfig.value.port
+            } else {
+                tgConfig.port
+            }
+            forwardToDownstream(client, atyp, rawAddrBytes, p1, p2, targetPort)
+            return
+        }
+
+        // 3. Anti-DPI / general traffic -> Opera Proxy or ByeByeDPI
+        val targetPort = if (engine == TunnelEngine.OPERA_PROXY && OperaProxyController.isAlive()) {
+            repository.operaConfig.value.port
+        } else {
+            byeDpiPort.takeIf { it > 0 } ?: ByeDpiController.DEFAULT_PORT
+        }
+        forwardToDownstream(client, atyp, rawAddrBytes, p1, p2, targetPort)
+    }
+
+    private fun extractDestHost(atyp: Int, rawAddrBytes: ByteArray): String {
+        return try {
+            when (atyp) {
+                0x01, 0x04 -> InetAddress.getByAddress(rawAddrBytes).hostAddress ?: ""
+                0x03 -> if (rawAddrBytes.size > 1) String(rawAddrBytes, 1, rawAddrBytes.size - 1, Charsets.UTF_8) else ""
+                else -> ""
+            }
+        } catch (_: Exception) {
+            ""
+        }
+    }
+
+    private suspend fun forwardDirectTcp(client: Socket, destHost: String, destPort: Int) {
+        var remote: Socket? = null
+        try {
+            val cOut = client.getOutputStream()
+            val dSocket = Socket()
+            dSocket.tcpNoDelay = true
+            dSocket.soTimeout = SOCKET_TIMEOUT_MS
+            client.soTimeout = SOCKET_TIMEOUT_MS
+            MultiBypassVpnService.protectSocket(dSocket)
+            try {
+                dSocket.connect(InetSocketAddress(destHost, destPort), 4000)
+            } catch (e: Exception) {
+                Log.w(TAG, "Direct SmartHosts TCP connect to $destHost:$destPort failed: ${e.message}")
+                try { sendSocksReply(cOut, rep = 0x05) } catch (_: Exception) {}
+                return
+            }
+            remote = dSocket
+            activeSockets.add(dSocket)
+            sendSocksReply(cOut, rep = 0x00, bndPort = destPort)
+            relayStreams(client, dSocket)
+        } catch (_: Exception) {
+        } finally {
+            try { client.close() } catch (_: Exception) {}
+            try { remote?.close() } catch (_: Exception) {}
+            remote?.let { activeSockets.remove(it) }
+        }
+    }
+
     private suspend fun forwardToDownstream(
         client: Socket,
         atyp: Int,
@@ -369,7 +460,6 @@ object Socks5Dispatcher {
     ) {
         var downstream: Socket? = null
         try {
-            val cIn = client.getInputStream()
             val cOut = client.getOutputStream()
 
             val dSocket = Socket()
@@ -379,7 +469,7 @@ object Socks5Dispatcher {
             try {
                 dSocket.connect(InetSocketAddress("127.0.0.1", downstreamPort), 3000)
             } catch (e: Exception) {
-                Log.w(TAG, "Downstream ByeByeDPI on port $downstreamPort unreachable: ${e.message}")
+                Log.w(TAG, "Downstream SOCKS5 on port $downstreamPort unreachable: ${e.message}")
                 try { sendSocksReply(cOut, rep = 0x05) } catch (_: Exception) {}
                 return
             }
@@ -389,7 +479,7 @@ object Socks5Dispatcher {
             val dIn = dSocket.getInputStream()
             val dOut = dSocket.getOutputStream()
 
-            // Рукопожатие с ByeByeDPI
+            // Рукопожатие с downstream SOCKS5
             dOut.write(byteArrayOf(0x05, 0x01, 0x00))
             dOut.flush()
             val greeting = ByteArray(2)
@@ -399,7 +489,7 @@ object Socks5Dispatcher {
                 return
             }
 
-            // Передаем CONNECT запрос и дожидаемся полного SOCKS5-ответа от ByeByeDPI
+            // Передаем CONNECT запрос и дожидаемся полного SOCKS5-ответа
             val req = byteArrayOf(0x05, 0x01, 0x00, atyp.toByte()) + rawAddrBytes + byteArrayOf(p1, p2)
             dOut.write(req)
             dOut.flush()
@@ -411,39 +501,7 @@ object Socks5Dispatcher {
                 return
             }
 
-            // Двунаправленная прокачка данных на пуле корутин Dispatchers.IO без спавна лишних Thread
-            coroutineScope {
-                val uploadJob = launch(Dispatchers.IO) {
-                    val buf = ByteArray(16384)
-                    try {
-                        while (isActive) {
-                            val n = cIn.read(buf)
-                            if (n <= 0) break
-                            dOut.write(buf, 0, n)
-                            dOut.flush()
-                        }
-                    } catch (_: Exception) {} finally {
-                        try { dSocket.shutdownOutput() } catch (_: Exception) {}
-                    }
-                }
-
-                val buf = ByteArray(16384)
-                try {
-                    while (isActive) {
-                        val n = dIn.read(buf)
-                        if (n <= 0) break
-                        cOut.write(buf, 0, n)
-                        cOut.flush()
-                    }
-                } catch (_: Exception) {} finally {
-                    try { client.shutdownOutput() } catch (_: Exception) {}
-                }
-
-                withTimeoutOrNull(400L) {
-                    uploadJob.join()
-                }
-                uploadJob.cancel()
-            }
+            relayStreams(client, dSocket)
 
         } catch (_: Exception) {
             // Игнорируем штатные разрывы соединений
@@ -451,6 +509,46 @@ object Socks5Dispatcher {
             try { client.close() } catch (_: Exception) {}
             try { downstream?.close() } catch (_: Exception) {}
             downstream?.let { activeSockets.remove(it) }
+        }
+    }
+
+    private suspend fun relayStreams(client: Socket, dSocket: Socket) {
+        val cIn = client.getInputStream()
+        val cOut = client.getOutputStream()
+        val dIn = dSocket.getInputStream()
+        val dOut = dSocket.getOutputStream()
+
+        coroutineScope {
+            val uploadJob = launch(Dispatchers.IO) {
+                val buf = ByteArray(16384)
+                try {
+                    while (isActive) {
+                        val n = cIn.read(buf)
+                        if (n <= 0) break
+                        dOut.write(buf, 0, n)
+                        dOut.flush()
+                    }
+                } catch (_: Exception) {} finally {
+                    try { dSocket.shutdownOutput() } catch (_: Exception) {}
+                }
+            }
+
+            val buf = ByteArray(16384)
+            try {
+                while (isActive) {
+                    val n = dIn.read(buf)
+                    if (n <= 0) break
+                    cOut.write(buf, 0, n)
+                    cOut.flush()
+                }
+            } catch (_: Exception) {} finally {
+                try { client.shutdownOutput() } catch (_: Exception) {}
+            }
+
+            withTimeoutOrNull(400L) {
+                uploadJob.join()
+            }
+            uploadJob.cancel()
         }
     }
 

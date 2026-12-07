@@ -55,6 +55,26 @@ jobs:
           RUSTFLAGS: "-C link-arg=-Wl,-z,max-page-size=16384"
         run: cargo ndk -t arm64-v8a -t armeabi-v7a --platform 28 -o app/src/main/jniLibs build --release
 
+      - name: Set up Go toolchain
+        uses: actions/setup-go@v5
+        with:
+          go-version: 'stable'
+
+      - name: Build Opera Proxy liboperaproxy.so from Alexey71/opera-proxy
+        run: |
+          rm -rf /tmp/opera-proxy-src
+          git clone https://github.com/Alexey71/opera-proxy.git /tmp/opera-proxy-src
+          cd /tmp/opera-proxy-src
+          git checkout 5f84a459450b06574020a5ffff82c32e5f562e98
+          NDK_BIN="${{ steps.setup-ndk.outputs.ndk-path }}/toolchains/llvm/prebuilt/linux-x86_64/bin"
+          mkdir -p "${{ github.workspace }}/app/src/main/jniLibs/arm64-v8a" "${{ github.workspace }}/app/src/main/jniLibs/armeabi-v7a"
+          CGO_ENABLED=1 CGO_LDFLAGS="-Wl,-z,max-page-size=16384" GOOS=android GOARCH=arm64 CC="$NDK_BIN/aarch64-linux-android28-clang" \
+            go build -trimpath -ldflags '-s -w' -o "${{ github.workspace }}/app/src/main/jniLibs/arm64-v8a/liboperaproxy.so" .
+          CGO_ENABLED=1 CGO_LDFLAGS="-Wl,-z,max-page-size=16384" GOOS=android GOARCH=arm GOARM=7 CC="$NDK_BIN/armv7a-linux-androideabi28-clang" \
+            go build -trimpath -ldflags '-s -w' -o "${{ github.workspace }}/app/src/main/jniLibs/armeabi-v7a/liboperaproxy.so" .
+          chmod 755 "${{ github.workspace }}/app/src/main/jniLibs/arm64-v8a/liboperaproxy.so" "${{ github.workspace }}/app/src/main/jniLibs/armeabi-v7a/liboperaproxy.so"
+          ls -lah "${{ github.workspace }}/app/src/main/jniLibs/arm64-v8a/liboperaproxy.so" "${{ github.workspace }}/app/src/main/jniLibs/armeabi-v7a/liboperaproxy.so"
+
       - name: Set executable permissions for gradlew
         run: chmod +x ./gradlew
 
