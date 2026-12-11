@@ -1,6 +1,6 @@
 {
-  "version": 52,
-  "updated_at": "2026-12-10T20:04:23Z",
+  "version": 53,
+  "updated_at": "2026-12-11T21:18:54Z",
   "antidpi": {
     "count": 76,
     "sha256": "ff893e1c30f9816cde86815b798509c7e1784ebd84fe9e17b783447326823af9",
@@ -12,8 +12,8 @@
     "filename": "strategies.txt"
   },
   "smarthosts": {
-    "count": 499,
-    "sha256": "b8427a3e120b894a0a53be4b7de7e3cbfba825f1ea01f4e336e3b3ec9c7953e7",
+    "count": 496,
+    "sha256": "eb773662aaca1821adce02f01967898edf5ae606507ea66f3895e2a822299a3e",
     "filename": "smart-no-crutch.hosts"
   }
 }
