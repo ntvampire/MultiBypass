@@ -1,6 +1,6 @@
 {
-  "version": 53,
-  "updated_at": "2026-12-11T21:18:54Z",
+  "version": 54,
+  "updated_at": "2026-12-12T19:59:58Z",
   "antidpi": {
     "count": 76,
     "sha256": "ff893e1c30f9816cde86815b798509c7e1784ebd84fe9e17b783447326823af9",
@@ -13,7 +13,7 @@
   },
   "smarthosts": {
     "count": 496,
-    "sha256": "eb773662aaca1821adce02f01967898edf5ae606507ea66f3895e2a822299a3e",
+    "sha256": "9b0fa9efd52d86d4a42fb8b37468e96526b0a82dfbe1cc3f9809df1b9bc6fbb8",
     "filename": "smart-no-crutch.hosts"
   }
 }
